@@ -100,7 +100,7 @@ li{margin:3px 0}
 </head>
 <body>
 <header>
-  <h1>🔋 Registrador BMS Daly <span class="tiny" id="ver">v1.1</span></h1>
+  <h1>🔋 Registrador BMS Daly <span class="tiny" id="ver">v1.2</span></h1>
   <div class="row">
     <button class="primary" id="btnConnect">Conectar BMS</button>
     <button id="btnSim">Simular</button>
@@ -295,7 +295,7 @@ function decodeD2(data) {
   const balBits = reg(52);
   return {V: reg(40) / 10, Iraw: (reg(41) - 30000) / 10, SOC: reg(42) / 10, AhRem: reg(48) / 10,
     cells, temps, cycles: reg(51), chg: !!reg(53), dsg: !!reg(54),
-    bal: balBits ? cells.map((_, i) => !!(balBits & (1 << i)) || balBits === 1) : null};
+    bal: null, balOn: !!balBits};  // no 0xD2 o registro 52 é só um indicador (ligado/desligado), não um bit por grupo
 }
 /* Variante 0x81: primeira leitura de 64 registradores. Células reg 0..47, temperaturas a partir do reg 48,
    tensão reg 56, corrente reg 57, SOC reg 58, nº de células reg 60, nº de sensores reg 61. */
@@ -625,7 +625,7 @@ function renderLive(s, avg, vmin, vmax) {
   $('#kAh').textContent = s.AhRem != null ? 'restam ' + fmt(s.AhRem, 1) + ' Ah' : '';
   $('#kDV').textContent = fmt(s.dV, 0);
   const iMin = s.cells.indexOf(vmin) + 1, iMax = s.cells.indexOf(vmax) + 1;
-  $('#kDVsub').innerHTML = `menor G${iMin} · maior G${iMax} ` + (s.dV <= 30 ? '<span class="chip g">bom</span>' : s.dV <= 80 ? '<span class="chip y">atenção</span>' : '<span class="chip r">alto</span>');
+  $('#kDVsub').innerHTML = `menor G${iMin} · maior G${iMax} ` + (s.balOn ? '⇄ balanceando · ' : '') + (s.dV <= 30 ? '<span class="chip g">bom</span>' : s.dV <= 80 ? '<span class="chip y">atenção</span>' : '<span class="chip r">alto</span>');
   $('#kT').textContent = s.temps && s.temps.length ? fmt(Math.max(...s.temps), 0) : '—';
   $('#kTsub').textContent = s.temps && s.temps.length ? s.temps.map(t => t + '°').join(' · ') : 'sem sensores';
   // grupos: escala do desvio fixa em ±max(20 mV, maior desvio)
@@ -711,7 +711,7 @@ async function recordSample(s) {
   const r = S.rec;
   if (r.lastT) { const dt = (s.t - r.lastT) / 1000; if (dt < 10) { r.Ah += s.I * dt / 3600; r.Wh += s.V * s.I * dt / 3600; } else r.gapPending = true; }
   r.lastT = s.t;
-  let bits = 0; if (s.bal) s.bal.forEach((b, i) => { if (b) bits |= (1 << i); });
+  let bits = 0; if (s.bal) s.bal.forEach((b, i) => { if (b) bits |= (1 << i); }); else if (s.balOn) bits = 1;
   const rec = {sid: r.id, t: s.t, V: s.V, I: Math.round(s.I * 10) / 10, SOC: s.SOC, AhRem: s.AhRem ?? null,
     c: s.cells.map(v => Math.round(v * 1000)), T: s.temps || [], b: bits};
   if (r.gapPending) { rec.gap = 1; r.gapPending = false; }
@@ -849,19 +849,20 @@ function analyze(rows, title) {
   const Ipk = Math.max(...rows.map(r => r.I));
   const avgRow = r => mean(r.cells);
 
-  // 1) Resistência por grupo: degraus de corrente entre amostras vizinhas.
-  //    R_i = -ΔV_i / ΔI (descarga positiva). Também a parte relativa: -Δ(V_i - média)/ΔI, que
-  //    cancela a variação comum (polarização lenta, SOC) e é menos ruidosa.
-  const dIth = Math.max(3, 0.15 * Ipk);
-  const ev = [];
-  for (let k = 1; k < N; k++) { const a = rows[k - 1], b = rows[k], dt = b.t - a.t, dI = b.I - a.I; if (dt > 0 && dt <= 3.5 && Math.abs(dI) >= dIth && !b.gap) ev.push([a, b, dI]); }
-  const Rpack = median(ev.map(([a, b, dI]) => -(b.V - a.V) / dI));
-  const Rrel = Array.from({length: n}, (_, i) => median(ev.map(([a, b, dI]) => -((b.cells[i] - avgRow(b)) - (a.cells[i] - avgRow(a))) / dI)));
-  const Rmean = median(ev.map(([a, b, dI]) => -(avgRow(b) - avgRow(a)) / dI));
+  // 1) Resistência por grupo. Muitos Daly atualizam as tensões dos grupos só a cada 5–8 s, enquanto a
+  //    corrente muda a cada 1 s. Por isso usamos só as linhas em que as tensões mudaram ("frescas") e
+  //    fazemos regressão linear V = E − R·I. Para cada grupo: R_i = R_média + inclinação de (V_i − média) vs I,
+  //    que cancela a parte comum (SOC caindo, polarização lenta) e é menos ruidosa.
+  const fresh = rows.filter((r, k) => k === 0 || r.cells.some((v, i) => v !== rows[k - 1].cells[i]));
+  const slope = (xs, ys) => { const mx = mean(xs), my = mean(ys); let sxy = 0, sxx = 0; xs.forEach((x, j) => { sxy += (x - mx) * (ys[j] - my); sxx += (x - mx) ** 2; }); return sxx > 0 ? sxy / sxx : NaN; };
+  const fI = fresh.map(r => r.I), Ispan = fresh.length ? Math.max(...fI) - Math.min(...fI) : 0;
+  const ev = fresh;
+  const Rpack = -slope(fI, fresh.map(r => r.V));
+  const Rmean = -slope(fI, fresh.map(r => avgRow(r)));
+  const Rrel = Array.from({length: n}, (_, i) => -slope(fI, fresh.map(r => r.cells[i] - avgRow(r))));
   const R = Rrel.map(r => Rmean + r);                         // Ω por grupo
-  const Rok = ev.length >= 5 && isFinite(Rmean);
+  const Rok = fresh.length >= 8 && Ispan >= 5 && isFinite(Rmean);
   const Rmed = median(R);
-
   // 2) Tensão corrigida pela resistência (aproxima a tensão sem carga): Vc_i = V_i + I·R_i,
   //    suavizada por média móvel de ~30 s.
   const Ruse = Rok ? R : new Array(n).fill(0);
@@ -919,11 +920,11 @@ function analyze(rows, title) {
     <div class="tile"><div class="k">Energia entregue</div><div class="v">${fmt(Ah, 2)}<span class="u">Ah</span></div><div class="sub">${fmt(Wh, 0)} Wh</div></div>
     <div class="tile"><div class="k">Tensão total</div><div class="v" style="font-size:19px">${fmt(rows[0].V, 1)} → ${fmt(rows[N - 1].V, 1)} V</div><div class="sub">mínima ${fmt(Math.min(...rows.map(r => r.V)), 1)} V</div></div>
     <div class="tile"><div class="k">Corrente de pico</div><div class="v">${fmt(Ipk, 1)}<span class="u">A</span></div><div class="sub">${fmt(Ipk * rows[kPk].V, 0)} W</div></div>
-    <div class="tile"><div class="k">Resistência do pacote</div><div class="v">${Rok ? fmt(Rpack * 1000, 0) : '—'}<span class="u">mΩ</span></div><div class="sub">${ev.length} arrancadas usadas</div></div>
+    <div class="tile"><div class="k">Resistência do pacote</div><div class="v">${Rok ? fmt(Rpack * 1000, 0) : '—'}<span class="u">mΩ</span></div><div class="sub">${fresh.length} leituras novas dos grupos (de ${N})</div></div>
     <div class="tile"><div class="k">Diferença em repouso</div><div class="v" style="font-size:19px">${restStart ? fmt(spread(restStart), 0) : '—'} → ${restEnd ? fmt(spread(restEnd), 0) : '—'} mV</div><div class="sub">início → fim (I &lt; 0,5 A)</div></div>
   </div>
   ${verdict}
-  ${!Rok ? '<div class="warnbox">Poucas arrancadas para estimar resistência (precisa de pelo menos 5 variações rápidas de corrente). As tensões não foram corrigidas pela carga.</div>' : ''}
+  ${!Rok ? '<div class="warnbox">Poucos dados para estimar a resistência (precisa de pelo menos 8 leituras novas dos grupos e corrente variando 5 A ou mais). As tensões não foram corrigidas pela carga.</div>' : ''}
   ${!deepEnough ? '<div class="warnbox">A descarga foi curta ou parou na parte plana da curva. A “capacidade relativa” fica pouco confiável. Para essa medida, descarregue mais da metade da bateria (até ~3,5 V por grupo).</div>' : ''}
 
   <div class="card"><b>Tensão total e corrente</b>

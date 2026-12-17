@@ -1,0 +1,1089 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#141414">
+<title>Registrador BMS Daly</title>
+<!--
+  Registrador de descarga para BMS Daly (Bluetooth), feito para o Chrome do Android.
+  Arquivo único, sem dependências externas: funciona offline.
+
+  Protocolos implementados (fontes):
+   - Daly "novo" (Modbus sobre BLE, cabeçalho 0xD2): aiobmsble/bms/daly_bms.py
+     https://github.com/patman15/aiobmsble  (Apache-2.0)
+     Pedido: D2 03 00 00 00 3E + CRC16/Modbus (little-endian) -> lê 62 registradores.
+     Variante 0x81 (resposta 0x51) também do mesmo arquivo.
+   - Daly "antigo" (quadros de 13 bytes, cabeçalho 0xA5, endereço 0x80 no Bluetooth):
+     https://github.com/dreadnought/python-daly-bms  (daly_bms.py / daly_bms_bluetooth.py)
+   - Serviço BLE 0xFFF0, notificação 0xFFF1, escrita 0xFFF2 (as duas fontes).
+  Unidades: V, A, W, Ah, Wh, °C, s, mV para desvios, mΩ para resistências.
+-->
+<style>
+:root{
+  color-scheme: dark;
+  --bg:#141414; --s1:#1c1c1c; --s2:#242424; --s3:#2e2e2e; --line:#3a3a3a;
+  --t1:#efefef; --t2:#a8a8a8; --t3:#7a7a7a;
+  --blue:#338ced; --orange:#e76624; --red:#eb6263; --green:#0aac23; --yellow:#d28e05; --violet:#9887ef;
+  --neutral:#8a8a8a;
+}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--bg);color:var(--t1);font:15px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+body{padding:0 0 calc(env(safe-area-inset-bottom) + 70px)}
+header{background:var(--bg);border-bottom:1px solid var(--line);padding:10px 12px 8px}
+h1{font-size:17px;margin:0 0 6px;font-weight:650}
+h2{font-size:16px;margin:18px 0 8px}
+h3{font-size:14px;margin:14px 0 6px;color:var(--t2);font-weight:600}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+button,select,input[type=number],input[type=text]{font:inherit;color:var(--t1);background:var(--s3);border:1px solid var(--line);border-radius:10px;padding:9px 12px}
+button{cursor:pointer;font-weight:600}
+button.primary{background:var(--blue);border-color:var(--blue);color:#fff}
+button.rec{background:#6b1f1f;border-color:var(--red)}
+button.rec.on{background:var(--red);color:#fff;animation:pulse 1.4s infinite}
+button:disabled{opacity:.45}
+button.small{padding:5px 9px;font-size:13px;border-radius:8px}
+@keyframes pulse{50%{opacity:.7}}
+.status{font-size:13px;color:var(--t2);margin-top:6px;display:flex;gap:10px;flex-wrap:wrap}
+.dot{display:inline-block;width:9px;height:9px;border-radius:50%;background:var(--t3);margin-right:4px;vertical-align:middle}
+.dot.ok{background:var(--green)} .dot.warn{background:var(--yellow)} .dot.bad{background:var(--red)}
+nav{display:flex;gap:4px;margin-top:8px;overflow-x:auto}
+nav button{white-space:nowrap;background:transparent;border:none;border-bottom:2px solid transparent;border-radius:0;padding:6px 10px;color:var(--t2)}
+nav button.act{color:var(--t1);border-bottom-color:var(--blue)}
+main{padding:10px 12px}
+section{display:none} section.act{display:block}
+.tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:8px}
+.tile{background:var(--s1);border:1px solid var(--line);border-radius:12px;padding:8px 10px}
+.tile .k{font-size:12px;color:var(--t2)}
+.tile .v{font-size:24px;font-weight:650;font-variant-numeric:tabular-nums;white-space:nowrap}
+.tile .u{font-size:13px;color:var(--t2);font-weight:500;margin-left:2px}
+.tile .sub{font-size:12px;color:var(--t3)}
+.card{background:var(--s1);border:1px solid var(--line);border-radius:12px;padding:10px;margin-top:10px}
+.muted{color:var(--t2)} .tiny{font-size:12px;color:var(--t3)}
+.warnbox{background:#3a2a06;border:1px solid var(--yellow);border-radius:10px;padding:8px 10px;margin-top:8px;font-size:14px}
+.errbox{background:#3a1414;border:1px solid var(--red);border-radius:10px;padding:8px 10px;margin-top:8px;font-size:14px}
+.okbox{background:#0f2a14;border:1px solid var(--green);border-radius:10px;padding:8px 10px;margin-top:8px;font-size:14px}
+/* grupos ao vivo */
+#cells{display:grid;grid-template-columns:repeat(auto-fill,minmax(64px,1fr));gap:6px}
+.cell{background:var(--s2);border:1px solid var(--line);border-radius:10px;padding:5px 4px 6px;text-align:center;position:relative}
+.cell .n{font-size:11px;color:var(--t2)}
+.cell .cv{font-size:15px;font-weight:650;font-variant-numeric:tabular-nums}
+.cell .dv{font-size:12px;font-variant-numeric:tabular-nums;color:var(--t2)}
+.cell .bar{height:34px;position:relative;margin:4px 6px 0;border-left:1px solid transparent}
+.cell .bar::before{content:"";position:absolute;left:0;right:0;top:50%;border-top:1px dashed var(--t3)}
+.cell .bar i{position:absolute;left:22%;right:22%;border-radius:3px}
+.cell.min{border-color:var(--orange);box-shadow:0 0 0 1px var(--orange) inset}
+.cell.max{border-color:var(--blue);box-shadow:0 0 0 1px var(--blue) inset}
+.cell .tag{position:absolute;top:2px;right:4px;font-size:10px;font-weight:700}
+.cell.bal .n::after{content:" ⇄";color:var(--violet)}
+table{border-collapse:collapse;width:100%;font-size:13px;font-variant-numeric:tabular-nums}
+th,td{padding:5px 6px;border-bottom:1px solid var(--line);text-align:right;white-space:nowrap}
+th{color:var(--t2);font-weight:600;position:sticky;top:0;background:var(--s1)}
+td:first-child,th:first-child{text-align:left}
+.tablewrap{overflow:auto;max-height:70vh}
+tr.flag td{background:#2a1a10}
+.chip{display:inline-block;padding:1px 7px;border-radius:999px;font-size:11px;font-weight:700;margin-left:4px}
+.chip.r{background:#5a1f1f;color:#ffb3b3} .chip.y{background:#4a3606;color:#ffd98a} .chip.g{background:#123a1a;color:#9be3a7}
+canvas{display:block;width:100%;background:var(--s1);border-radius:10px;touch-action:pan-y}
+.chartbox{position:relative;margin-top:6px}
+.tip{position:absolute;pointer-events:none;background:#000d;border:1px solid var(--line);border-radius:8px;padding:5px 8px;font-size:12px;white-space:nowrap;display:none;z-index:3}
+.legend{display:flex;gap:12px;flex-wrap:wrap;font-size:12px;color:var(--t2);margin-top:4px;align-items:center}
+.legend .sw{display:inline-block;width:12px;height:12px;border-radius:3px;margin-right:4px;vertical-align:middle}
+.grad{display:inline-block;width:120px;height:10px;border-radius:3px;vertical-align:middle;background:linear-gradient(90deg,var(--orange),#4a4a4a,var(--blue))}
+#log{font:11px/1.35 ui-monospace,Menlo,Consolas,monospace;white-space:pre-wrap;word-break:break-all;max-height:260px;overflow:auto;background:#0c0c0c;border-radius:8px;padding:6px;color:#bdbdbd}
+.list .it{display:flex;justify-content:space-between;gap:8px;align-items:center;padding:8px 0;border-bottom:1px solid var(--line);flex-wrap:wrap}
+label{font-size:14px}
+.formgrid{display:grid;grid-template-columns:1fr auto;gap:8px 10px;align-items:center}
+p{margin:6px 0}
+ol,ul{padding-left:20px;margin:6px 0}
+li{margin:3px 0}
+</style>
+</head>
+<body>
+<header>
+  <h1>🔋 Registrador BMS Daly <span class="tiny" id="ver">v1</span></h1>
+  <div class="row">
+    <button class="primary" id="btnConnect">Conectar BMS</button>
+    <button id="btnSim">Simular</button>
+    <button id="btnDisc" disabled>Desconectar</button>
+    <button class="rec" id="btnRec" disabled>● Gravar</button>
+  </div>
+  <div class="status">
+    <span><span class="dot" id="dConn"></span><span id="sConn">Desconectado</span></span>
+    <span id="sProto"></span>
+    <span id="sRec"></span>
+    <span id="sWake"></span>
+  </div>
+  <nav>
+    <button data-tab="live" class="act">Ao vivo</button>
+    <button data-tab="sess">Gravações</button>
+    <button data-tab="rest">Repouso</button>
+    <button data-tab="ana">Análise</button>
+    <button data-tab="cfg">Ajustes</button>
+    <button data-tab="help">Ajuda</button>
+  </nav>
+</header>
+<main>
+
+<!-- ========================= AO VIVO ========================= -->
+<section id="tab-live" class="act">
+  <div id="envWarn"></div>
+  <div class="tiles">
+    <div class="tile"><div class="k">Tensão total</div><div class="v"><span id="kV">—</span><span class="u">V</span></div><div class="sub" id="kVsum"></div></div>
+    <div class="tile"><div class="k" id="kIlab">Corrente</div><div class="v"><span id="kI">—</span><span class="u">A</span></div><div class="sub" id="kP"></div></div>
+    <div class="tile"><div class="k">SOC (BMS)</div><div class="v"><span id="kSOC">—</span><span class="u">%</span></div><div class="sub" id="kAh"></div></div>
+    <div class="tile"><div class="k">Diferença entre grupos</div><div class="v"><span id="kDV">—</span><span class="u">mV</span></div><div class="sub" id="kDVsub"></div></div>
+    <div class="tile"><div class="k">Temperaturas</div><div class="v"><span id="kT">—</span><span class="u">°C</span></div><div class="sub" id="kTsub"></div></div>
+    <div class="tile"><div class="k">Gravação</div><div class="v"><span id="kRecT">—</span></div><div class="sub" id="kRecSub"></div></div>
+  </div>
+  <div class="card">
+    <div class="row" style="justify-content:space-between">
+      <b>Grupos (tensão e desvio da média)</b>
+      <span class="legend"><span><span class="sw" style="background:var(--orange)"></span>abaixo da média</span><span><span class="sw" style="background:var(--blue)"></span>acima</span><span>⇄ balanceando</span></span>
+    </div>
+    <div class="tiny" id="cellScale" style="margin:2px 0 6px"></div>
+    <div id="cells"><div class="muted">Conecte ao BMS ou use “Simular”.</div></div>
+  </div>
+  <div class="card">
+    <b>Diferença entre grupos nos últimos 10 min</b>
+    <div class="chartbox"><canvas id="cvLiveDV" height="140"></canvas><div class="tip"></div></div>
+    <b style="display:block;margin-top:8px">Corrente nos últimos 10 min</b>
+    <div class="chartbox"><canvas id="cvLiveI" height="110"></canvas><div class="tip"></div></div>
+  </div>
+</section>
+
+<!-- ========================= GRAVAÇÕES ========================= -->
+<section id="tab-sess">
+  <p class="muted">Cada gravação fica salva no celular (armazenamento do navegador) a cada amostra. Se a página recarregar, nada se perde. Exporte em CSV para me mandar.</p>
+  <div class="row"><button id="btnRefreshSess" class="small">Atualizar lista</button><span class="tiny" id="storeInfo"></span></div>
+  <div class="list card" id="sessList"></div>
+</section>
+
+<!-- ========================= REPOUSO ========================= -->
+<section id="tab-rest">
+  <p class="muted">Serve para medir <b>autodescarga</b>. Com a bateria parada há pelo menos 1 h (corrente ≈ 0), salve uma foto das tensões. Repita depois de alguns dias sem usar nem carregar. O grupo que perde mais tensão em relação aos outros tem autodescarga maior.</p>
+  <div class="row"><button id="btnSnap" class="primary" disabled>Salvar foto em repouso</button><input type="text" id="snapNote" placeholder="observação (opcional)" style="flex:1;min-width:150px"></div>
+  <div class="card list" id="snapList"></div>
+  <div class="card">
+    <b>Comparar duas fotos</b>
+    <div class="row" style="margin-top:6px"><select id="snapA"></select><span>→</span><select id="snapB"></select><button id="btnSnapCmp">Comparar</button></div>
+    <div id="snapCmp"></div>
+  </div>
+</section>
+
+<!-- ========================= ANÁLISE ========================= -->
+<section id="tab-ana">
+  <div class="row">
+    <select id="anaSel" style="flex:1;min-width:180px"></select>
+    <button id="btnAna" class="primary">Analisar</button>
+    <label class="small"><input type="file" id="anaFile" accept=".csv,text/csv" style="display:none"><span class="small" style="border:1px solid var(--line);border-radius:8px;padding:6px 9px;display:inline-block;cursor:pointer">Abrir CSV…</span></label>
+  </div>
+  <div id="anaOut"><p class="muted" style="margin-top:12px">Escolha uma gravação ou abra um CSV exportado por esta página.</p></div>
+</section>
+
+<!-- ========================= AJUSTES ========================= -->
+<section id="tab-cfg">
+  <div class="card formgrid">
+    <label for="cfgPeriod">Intervalo entre leituras (s)</label><input type="number" id="cfgPeriod" min="0.5" max="30" step="0.5" value="1" style="width:90px">
+    <label for="cfgProto">Protocolo</label>
+    <select id="cfgProto"><option value="auto">Automático</option><option value="d2">Daly novo (Modbus 0xD2)</option><option value="x81">Daly novo (variante 0x81)</option><option value="a5">Daly antigo (0xA5)</option></select>
+    <label for="cfgSign">Sinal da corrente que o BMS manda</label>
+    <select id="cfgSign"><option value="1">positivo = carga (padrão Daly)</option><option value="-1">positivo = descarga</option></select>
+    <label for="cfgWake">Manter a tela ligada durante a conexão</label><input type="checkbox" id="cfgWake" checked>
+    <label for="cfgSimCap">Simulação: capacidade por grupo</label>
+    <select id="cfgSimCap"><option value="0.4">0,4 Ah (descarga completa em ~3 min)</option><option value="2">2 Ah (~15 min)</option><option value="10">10 Ah (real)</option></select>
+    <label for="cfgSimProto">Simulação: protocolo</label>
+    <select id="cfgSimProto"><option value="d2">Daly novo (0xD2)</option><option value="a5">Daly antigo (0xA5)</option></select>
+  </div>
+  <p class="tiny">Como conferir o sinal: acelere o patinete. A tela “Ao vivo” deve mostrar <b>Descarga</b> com número positivo. Se mostrar “Carga”, troque o ajuste acima.</p>
+  <h3>Registro técnico (bytes enviados e recebidos)</h3>
+  <div class="row"><label><input type="checkbox" id="cfgLogRaw"> registrar bytes brutos</label><button class="small" id="btnCopyLog">Copiar registro</button><button class="small" id="btnClearLog">Limpar</button></div>
+  <div id="log" style="margin-top:6px"></div>
+</section>
+
+<!-- ========================= AJUDA ========================= -->
+<section id="tab-help">
+  <div class="card">
+    <h2 style="margin-top:0">Como fazer o teste de descarga</h2>
+    <ol>
+      <li><b>Feche o app SMART BMS</b> (e tire-o da lista de recentes). O BMS aceita só uma conexão Bluetooth por vez.</li>
+      <li>Carregue até 100% e deixe o carregador ligado mais 1–2 h para o BMS balancear. Depois deixe descansar 1 h e salve uma foto na aba <b>Repouso</b>.</li>
+      <li>Coloque o celular no suporte, toque em <b>Conectar BMS</b>, escolha o BMS na lista (normalmente o nome começa com “DL-”) e toque em <b>● Gravar</b>.</li>
+      <li>Ande normalmente até a bateria chegar perto do fim (ou até onde você costuma ir). A tela precisa ficar <b>ligada e com esta página aberta</b>. Abaixe o brilho para economizar.</li>
+      <li>Ao chegar, espere 30 min parado com a gravação ainda ligada. Isso mostra a recuperação de cada grupo. Depois toque em <b>■ Parar</b>.</li>
+      <li>Na aba <b>Gravações</b>, toque em <b>CSV</b> e me mande o arquivo. A aba <b>Análise</b> já mostra um diagnóstico na hora.</li>
+    </ol>
+    <h3>O que a análise calcula</h3>
+    <ul>
+      <li><b>Resistência por grupo (mΩ)</b>: a cada arrancada, quanto cada grupo afunda dividido pela variação de corrente (ΔV/ΔI). Mediana de todas as arrancadas.</li>
+      <li><b>Afastamento na descarga (mV)</b>: tensão de cada grupo corrigida pela resistência (V + I·R), comparada com a média do pacote no início e no fim. O grupo que vai ficando para trás tem menos capacidade.</li>
+      <li><b>Capacidade relativa</b>: Ah que o pacote já tinha entregado quando cada grupo chegou à mesma tensão corrigida. Só vale se a bateria começou balanceada e a descarga foi longa (mais de 60%).</li>
+      <li><b>Autodescarga</b>: na aba Repouso, a variação de cada grupo em relação à média, em mV por dia.</li>
+    </ul>
+    <h3>Limitações</h3>
+    <ul>
+      <li>O Chrome reduz o ritmo das páginas com a tela apagada. Por isso a tela tem que ficar ligada (a página pede isso sozinha).</li>
+      <li>O BMS mede os grupos um depois do outro, não todos no mesmo instante. Em arrancadas muito rápidas aparece ruído, e a mediana resolve a maior parte.</li>
+      <li>A resolução do BMS é de 1 mV por grupo e 0,1 A na corrente.</li>
+    </ul>
+  </div>
+</section>
+</main>
+
+<script>
+"use strict";
+/* =====================================================================
+   UTILIDADES
+   ===================================================================== */
+const $ = s => document.querySelector(s);
+const $$ = s => Array.from(document.querySelectorAll(s));
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const fmt = (x, d = 1) => (x == null || !isFinite(x)) ? '—' : x.toLocaleString('pt-BR', {minimumFractionDigits: d, maximumFractionDigits: d});
+const hex = u8 => Array.from(u8, b => b.toString(16).padStart(2, '0')).join(' ');
+const median = a => { const b = a.filter(isFinite).sort((x, y) => x - y); if (!b.length) return NaN; const m = b.length >> 1; return b.length % 2 ? b[m] : (b[m - 1] + b[m]) / 2; };
+const mean = a => a.reduce((s, x) => s + x, 0) / a.length;
+function fmtDur(s) { s = Math.max(0, Math.round(s)); const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), ss = s % 60; return (h ? h + ' h ' : '') + String(m).padStart(h ? 2 : 1, '0') + ' min ' + String(ss).padStart(2, '0') + ' s'; }
+function fmtDate(t) { return new Date(t).toLocaleString('pt-BR', {day: '2-digit', month: '2-digit', year: '2-digit', hour: '2-digit', minute: '2-digit'}); }
+
+const LOG = [];
+function log(msg, raw = false) {
+  if (raw && !$('#cfgLogRaw').checked) return;
+  const line = new Date().toLocaleTimeString('pt-BR') + '  ' + msg;
+  LOG.push(line); if (LOG.length > 400) LOG.splice(0, LOG.length - 400);
+  const el = $('#log'); el.textContent = LOG.slice(-150).join('\n'); el.scrollTop = el.scrollHeight;
+}
+
+/* CRC-16/Modbus (polinômio 0xA001 refletido, início 0xFFFF) */
+function crc16(bytes) {
+  let c = 0xFFFF;
+  for (const b of bytes) { c ^= b; for (let i = 0; i < 8; i++) c = (c & 1) ? (c >>> 1) ^ 0xA001 : c >>> 1; }
+  return c;
+}
+/* Pedido Modbus "ler registradores" (função 0x03). CRC vai little-endian no fim. */
+function modbusRead(dev, addr, count) {
+  const f = [dev, 0x03, addr >> 8, addr & 255, count >> 8, count & 255];
+  const c = crc16(f); f.push(c & 255, c >> 8);
+  return new Uint8Array(f);
+}
+/* Pedido do protocolo antigo: A5 80 CMD 08 + 8 bytes zero + soma (8 bits). 0x80 = endereço do módulo Bluetooth. */
+function a5Cmd(cmd) {
+  const f = [0xA5, 0x80, cmd, 0x08, 0, 0, 0, 0, 0, 0, 0, 0];
+  f.push(f.reduce((a, b) => a + b, 0) & 255);
+  return new Uint8Array(f);
+}
+
+/* =====================================================================
+   DECODIFICAÇÃO DOS PROTOCOLOS
+   Toda leitura vira uma "amostra" padronizada:
+   { t, V, Iraw, SOC, AhRem, cells:[V...], temps:[°C...], bal:[bool], cycles, dsg, chg }
+   ===================================================================== */
+const PROTO = {
+  d2:  {name: 'Daly novo (0xD2)', dev: 0xD2, resp: 0xD2},
+  x81: {name: 'Daly novo (0x81)', dev: 0x81, resp: 0x51},
+  a5:  {name: 'Daly antigo (0xA5)'},
+};
+
+/* Resposta D2 de 62 registradores (124 bytes de dados). Mapa de aiobmsble:
+   reg 0..31 células (mV) | reg 32..39 temperaturas (°C+40) | reg 40 tensão (0,1 V)
+   reg 41 corrente (0,1 A, deslocada de 30000) | reg 42 SOC (0,1 %) | reg 48 capacidade restante (0,1 Ah)
+   reg 49 nº de células | reg 50 nº de sensores | reg 51 ciclos | reg 52 balanceador
+   reg 53 MOS carga | reg 54 MOS descarga | reg 56 diferença de células (mV) */
+function decodeD2(data) {
+  const reg = i => (data[2 * i] << 8) | data[2 * i + 1];
+  const n = Math.min(reg(49), 32) || 20, nt = Math.min(reg(50), 8);
+  const cells = []; for (let i = 0; i < n; i++) cells.push(reg(i) / 1000);
+  const temps = []; for (let i = 0; i < nt; i++) { const r = reg(32 + i); if (r) temps.push(r - 40); }
+  const balBits = reg(52);
+  return {V: reg(40) / 10, Iraw: (reg(41) - 30000) / 10, SOC: reg(42) / 10, AhRem: reg(48) / 10,
+    cells, temps, cycles: reg(51), chg: !!reg(53), dsg: !!reg(54),
+    bal: balBits ? cells.map((_, i) => !!(balBits & (1 << i)) || balBits === 1) : null};
+}
+/* Variante 0x81: primeira leitura de 64 registradores. Células reg 0..47, temperaturas a partir do reg 48,
+   tensão reg 56, corrente reg 57, SOC reg 58, nº de células reg 60, nº de sensores reg 61. */
+function decodeX81(d1, d2) {
+  const reg = (d, i) => (d[2 * i] << 8) | d[2 * i + 1];
+  const n = Math.min(reg(d1, 60), 48) || 20, nt = Math.min(reg(d1, 61), 8);
+  const cells = []; for (let i = 0; i < n; i++) cells.push(reg(d1, i) / 1000);
+  const temps = []; for (let i = 0; i < nt; i++) { const r = reg(d1, 48 + i); if (r) temps.push(r - 40); }
+  const s = {V: reg(d1, 56) / 10, Iraw: (reg(d1, 57) - 30000) / 10, SOC: reg(d1, 58) / 10, cells, temps, bal: null};
+  if (d2) { s.AhRem = reg(d2, 10) / 10; s.cycles = reg(d2, 11); s.chg = !!reg(d2, 17); s.dsg = !!reg(d2, 18); }
+  return s;
+}
+
+/* =====================================================================
+   TRANSPORTE BLE (Web Bluetooth) + MONTAGEM DE QUADROS
+   As respostas grandes chegam picadas em várias notificações de ~20 bytes.
+   ===================================================================== */
+class Link {
+  constructor() { this.buf = new Uint8Array(0); this.waiters = []; this.onDisconnect = null; this.mode = null; }
+  /* chamado com cada pedaço recebido */
+  feed(chunk) {
+    log('RX ' + hex(chunk), true);
+    const nb = new Uint8Array(this.buf.length + chunk.length); nb.set(this.buf); nb.set(chunk, this.buf.length); this.buf = nb;
+    this.parse();
+  }
+  parse() {
+    let b = this.buf;
+    for (;;) {
+      if (b.length < 3) break;
+      const h = b[0];
+      if ((h === 0xD2 || h === 0x51) && b[1] === 0x03) {          // quadro Modbus
+        const total = b[2] + 5;
+        if (b.length < total) break;
+        const fr = b.slice(0, total), c = crc16(fr.slice(0, total - 2));
+        if ((c & 255) === fr[total - 2] && (c >> 8) === fr[total - 1]) { this.emit({kind: 'mb', head: h, data: fr.slice(3, total - 2)}); b = b.slice(total); }
+        else { log('CRC inválido, descartando 1 byte'); b = b.slice(1); }
+      } else if (h === 0xA5) {                                       // quadro antigo, 13 bytes
+        if (b.length < 13) break;
+        const fr = b.slice(0, 13), sum = fr.slice(0, 12).reduce((a, x) => a + x, 0) & 255;
+        if (sum === fr[12] && fr[3] === 8) { this.emit({kind: 'a5', cmd: fr[2], data: fr.slice(4, 12)}); b = b.slice(13); }
+        else { b = b.slice(1); }
+      } else { b = b.slice(1); }                                     // lixo: ressincroniza
+    }
+    this.buf = b;
+  }
+  emit(fr) { for (const w of this.waiters.slice()) if (w.match(fr)) w.got(fr); }
+  /* espera quadros que casem com match(); termina com n quadros ou no tempo-limite */
+  wait(match, n = 1, timeout = 1500) {
+    return new Promise(resolve => {
+      const frames = [];
+      const w = {match, got: fr => { frames.push(fr); if (frames.length >= n) done(); }};
+      const done = () => { clearTimeout(tm); this.waiters = this.waiters.filter(x => x !== w); resolve(frames); };
+      const tm = setTimeout(done, timeout);
+      this.waiters.push(w);
+    });
+  }
+  async request(bytes, match, n = 1, timeout = 1500) {
+    this.buf = new Uint8Array(0);
+    const p = this.wait(match, n, timeout);
+    log('TX ' + hex(bytes), true);
+    await this.write(bytes);
+    return p;
+  }
+}
+
+class BleLink extends Link {
+  async open(device) {
+    this.device = device;
+    device.addEventListener('gattserverdisconnected', () => this.onDisconnect && this.onDisconnect());
+    await this.connectGatt();
+  }
+  async connectGatt() {
+    const server = await this.device.gatt.connect();
+    const svc = await server.getPrimaryService(0xFFF0);
+    this.rx = await svc.getCharacteristic(0xFFF1);
+    this.tx = await svc.getCharacteristic(0xFFF2);
+    this.rx.addEventListener('characteristicvaluechanged', e => this.feed(new Uint8Array(e.target.value.buffer.slice(e.target.value.byteOffset, e.target.value.byteOffset + e.target.value.byteLength))));
+    await this.rx.startNotifications();
+    this.noResp = !!this.tx.properties.writeWithoutResponse;
+    log('Conectado. Escrita ' + (this.noResp ? 'sem' : 'com') + ' resposta.');
+  }
+  async write(bytes) {
+    if (this.noResp && this.tx.writeValueWithoutResponse) await this.tx.writeValueWithoutResponse(bytes);
+    else if (this.tx.writeValueWithResponse) await this.tx.writeValueWithResponse(bytes);
+    else await this.tx.writeValue(bytes);
+  }
+  get connected() { return !!(this.device && this.device.gatt.connected); }
+  close() { try { this.device && this.device.gatt.connected && this.device.gatt.disconnect(); } catch (e) {} }
+}
+
+/* =====================================================================
+   BMS SIMULADO: responde aos mesmos bytes que o BMS real e devolve as respostas
+   em pedaços de 20 bytes, para testar todo o caminho (montagem, CRC, decodificação).
+   Modelo: 20 grupos com tensão de circuito aberto (OCV) de Li-ion NMC, resistência
+   e um termo de polarização RC. Grupo 7 com 85% da capacidade, grupo 15 com 1,8× R,
+   grupo 4 começa 2% abaixo.
+   ===================================================================== */
+const OCV = [[0, 3.00], [5, 3.30], [10, 3.45], [20, 3.55], [30, 3.62], [40, 3.68], [50, 3.74], [60, 3.82], [70, 3.90], [80, 3.98], [90, 4.07], [100, 4.18]];
+function ocv(soc) { soc = Math.max(0, Math.min(100, soc)); for (let i = 1; i < OCV.length; i++) if (soc <= OCV[i][0]) { const [s0, v0] = OCV[i - 1], [s1, v1] = OCV[i]; return v0 + (v1 - v0) * (soc - s0) / (s1 - s0); } return 4.18; }
+class SimLink extends Link {
+  constructor(capAh, proto) {
+    super(); this.proto = proto; this.n = 20; this.cap = capAh; this.t = performance.now();
+    const rnd = (i) => { const x = Math.sin(i * 12.9898) * 43758.5453; return x - Math.floor(x) - 0.5; };
+    this.g = Array.from({length: this.n}, (_, i) => ({
+      cap: capAh * (1 + 0.03 * rnd(i + 1)) * (i === 6 ? 0.85 : 1),
+      R: 0.0045 * (1 + 0.15 * rnd(i + 7)) * (i === 14 ? 1.8 : 1),
+      q: 0, vp: 0, soc0: i === 3 ? 98 : 100}));
+    this.I = 0; this.phase = {kind: 'stop', until: 0}; this.cut = false; this.temp = 26;
+    this.timer = setInterval(() => this.step(), 100);
+  }
+  get connected() { return true; }
+  close() { clearInterval(this.timer); }
+  step() {
+    const now = performance.now(), dt = (now - this.t) / 1000; this.t = now;
+    if (now > this.phase.until) {
+      const r = Math.random();
+      this.phase = r < 0.15 ? {kind: 'stop', I: 0, until: now + 4000 + Math.random() * 8000}
+        : r < 0.40 ? {kind: 'acel', I: 35 + Math.random() * 25, until: now + 2500 + Math.random() * 3000}
+        : r < 0.90 ? {kind: 'cruzeiro', I: 10 + Math.random() * 14, until: now + 8000 + Math.random() * 15000}
+        : {kind: 'freio', I: -4, until: now + 1500};
+    }
+    const target = this.cut ? 0 : this.phase.I + (Math.random() - 0.5) * 2;
+    this.I += (target - this.I) * Math.min(1, dt * 4);
+    for (const g of this.g) { g.q += this.I * dt / 3600; g.vp += ((this.I * g.R * 0.6) - g.vp) * Math.min(1, dt / 20); }
+    this.temp += (this.I * this.I * 0.00002 - (this.temp - 26) * 0.002) * dt;
+    if (this.cells().some(v => v < 2.90)) this.cut = true;
+  }
+  cells() { return this.g.map(g => ocv(g.soc0 - 100 * g.q / g.cap) - this.I * g.R - g.vp + (Math.random() - 0.5) * 0.002); }
+  reply(bytes) { for (let i = 0; i < bytes.length; i += 20) { const c = bytes.slice(i, i + 20); setTimeout(() => this.feed(c), 30 + i); } }
+  async write(b) {
+    const cells = this.cells(), V = cells.reduce((a, x) => a + x, 0), Ienc = Math.round(30000 - this.I * 10); // padrão Daly: positivo = carga
+    const soc = Math.max(0, mean(this.g.map(g => g.soc0 - 100 * g.q / g.cap)));
+    const capRem = Math.max(0, Math.min(...this.g.map(g => g.cap * (g.soc0 / 100) - g.q)));
+    if (b[0] === 0xD2 && this.proto === 'd2') {
+      const regs = new Array(62).fill(0);
+      cells.forEach((v, i) => regs[i] = Math.round(v * 1000));
+      regs[32] = Math.round(this.temp + 40); regs[33] = Math.round(this.temp - 1 + 40);
+      regs[40] = Math.round(V * 10); regs[41] = Ienc; regs[42] = Math.round(soc * 10); regs[48] = Math.round(capRem * 10);
+      regs[49] = this.n; regs[50] = 2; regs[51] = 37; regs[52] = 0; regs[53] = 1; regs[54] = this.cut ? 0 : 1;
+      regs[56] = Math.round((Math.max(...cells) - Math.min(...cells)) * 1000);
+      const f = [0xD2, 0x03, 124]; regs.forEach(r => f.push(r >> 8, r & 255));
+      const c = crc16(f); f.push(c & 255, c >> 8);
+      this.reply(new Uint8Array(f));
+    } else if (b[0] === 0xA5 && this.proto === 'a5') {
+      const fr = (cmd, d) => { const f = [0xA5, 0x01, cmd, 0x08, ...d]; f.push(f.reduce((a, x) => a + x, 0) & 255); return f; };
+      const w16 = v => [v >> 8 & 255, v & 255];
+      const out = [];
+      if (b[2] === 0x90) out.push(...fr(0x90, [...w16(Math.round(V * 10)), 0, 0, ...w16(Ienc), ...w16(Math.round(soc * 10))]));
+      if (b[2] === 0x94) out.push(...fr(0x94, [this.n, 2, 0, 1, 0, 0, 37, 0]));
+      if (b[2] === 0x95) for (let k = 0; k < 16; k++) { const d = [k + 1]; for (let j = 0; j < 3; j++) d.push(...w16(Math.round((cells[k * 3 + j] || 0) * 1000))); d.push(0); out.push(...fr(0x95, d)); }
+      if (b[2] === 0x96) for (let k = 0; k < 3; k++) out.push(...fr(0x96, [k + 1, ...(k === 0 ? [Math.round(this.temp + 40), Math.round(this.temp + 39)] : [0, 0]), 0, 0, 0, 0, 0]));
+      if (b[2] === 0x93) { const mah = Math.round(capRem * 1000); out.push(...fr(0x93, [2, 1, this.cut ? 0 : 1, 37, mah >>> 24 & 255, mah >> 16 & 255, mah >> 8 & 255, mah & 255])); }
+      if (b[2] === 0x97) out.push(...fr(0x97, [0, 0, 0, 0, 0, 0, 0, 0]));
+      if (out.length) this.reply(new Uint8Array(out));
+    }
+  }
+}
+
+/* =====================================================================
+   LEITURA PERIÓDICA
+   ===================================================================== */
+const S = {link: null, proto: null, polling: false, last: null, nCells: 20, nTemps: 0, cycle: 0, hist: [], rec: null, wake: null, device: null, a5extra: {}};
+
+async function detectProto(link) {
+  const pref = $('#cfgProto').value;
+  const order = pref === 'auto' ? ['d2', 'x81', 'a5'] : [pref];
+  for (let tries = 0; tries < 2; tries++) for (const p of order) {
+    log('Testando protocolo ' + PROTO[p].name + '…');
+    const s = await readOnce(link, p, 1800);
+    if (s) { log('Protocolo detectado: ' + PROTO[p].name); return p; }
+  }
+  return null;
+}
+
+async function readOnce(link, p, timeout = 1500) {
+  if (p === 'd2' || p === 'x81') {
+    const P = PROTO[p];
+    const fr = await link.request(modbusRead(P.dev, 0x00, p === 'd2' ? 62 : 64), f => f.kind === 'mb' && f.head === P.resp, 1, timeout);
+    if (!fr.length) return null;
+    if (p === 'd2') { if (fr[0].data.length !== 124) return null; return decodeD2(fr[0].data); }
+    if (fr[0].data.length !== 128) return null;
+    let d2 = null;
+    if (S.cycle % 5 === 0) { const f2 = await link.request(modbusRead(P.dev, 0x41, 62), f => f.kind === 'mb' && f.head === P.resp, 1, timeout); if (f2.length) d2 = f2[0].data; S.a5extra.x81 = d2 || S.a5extra.x81; }
+    return decodeX81(fr[0].data, d2 || S.a5extra.x81);
+  }
+  // ---- protocolo antigo A5 ----
+  const one = async (cmd, n = 1, to = timeout) => link.request(a5Cmd(cmd), f => f.kind === 'a5' && f.cmd === cmd, n, to);
+  const f90 = await one(0x90);
+  if (!f90.length) return null;
+  const d = f90[0].data, w = i => (d[i] << 8) | d[i + 1];
+  const s = {V: w(0) / 10, Iraw: (w(4) - 30000) / 10, SOC: w(6) / 10};
+  if (!S.a5extra.n) { const f94 = await one(0x94); if (f94.length) { S.a5extra.n = f94[0].data[0]; S.a5extra.nt = f94[0].data[1]; } }
+  const n = S.a5extra.n || 20, nt = S.a5extra.nt || 0;
+  const f95 = await one(0x95, Math.ceil(n / 3), 1200);
+  const cells = new Array(n).fill(NaN);
+  for (const f of f95) { const k = f.data[0] - 1; for (let j = 0; j < 3; j++) { const idx = k * 3 + j; if (idx < n) cells[idx] = ((f.data[1 + 2 * j] << 8) | f.data[2 + 2 * j]) / 1000; } }
+  s.cells = cells;
+  if (nt) { const f96 = await one(0x96, Math.ceil(nt / 7), 800); const t = []; for (const f of f96) for (let j = 1; j < 8; j++) if (t.length < nt) t.push(f.data[j] - 40); s.temps = t; }
+  else s.temps = [];
+  if (S.cycle % 5 === 0) {
+    const f93 = await one(0x93, 1, 800);
+    if (f93.length) { const q = f93[0].data; S.a5extra.mos = {chg: !!q[1], dsg: !!q[2], cycles: q[3], AhRem: ((q[4] << 24 >>> 0) + (q[5] << 16) + (q[6] << 8) + q[7]) / 1000}; }
+    const f97 = await one(0x97, 1, 800);
+    if (f97.length) { const q = f97[0].data; S.a5extra.bal = Array.from({length: n}, (_, i) => !!(q[i >> 3] & (1 << (i & 7)))); }
+  }
+  Object.assign(s, S.a5extra.mos || {});
+  s.bal = S.a5extra.bal || null;
+  return s;
+}
+
+async function pollLoop() {
+  S.polling = true;
+  let fails = 0;
+  while (S.polling && S.link) {
+    const t0 = performance.now();
+    let s = null;
+    try { if (S.link.connected) s = await readOnce(S.link, S.proto); } catch (e) { log('Erro na leitura: ' + e.message); }
+    if (!S.polling) break;
+    if (s && s.cells && s.cells.length) {
+      fails = 0; S.cycle++;
+      s.t = Date.now();
+      // Convenção desta página: corrente de DESCARGA positiva.
+      // Ajuste "1" = o BMS manda carga positiva (padrão Daly), então invertemos.
+      s.I = (Number($('#cfgSign').value) === 1) ? -s.Iraw : s.Iraw;
+      onSample(s);
+    } else {
+      fails++;
+      setConn(fails > 3 ? 'bad' : 'warn', fails > 3 ? 'Sem resposta do BMS…' : 'Leitura falhou (' + fails + ')');
+      if (S.link instanceof BleLink && !S.link.connected) await reconnect();
+    }
+    const per = Math.max(0.5, Number($('#cfgPeriod').value) || 1) * 1000;
+    await sleep(Math.max(50, per - (performance.now() - t0)));
+  }
+}
+
+async function reconnect() {
+  for (let k = 1; S.polling && S.link && !S.link.connected; k++) {
+    setConn('warn', 'Reconectando (tentativa ' + k + ')…');
+    if (S.rec) S.rec.gapPending = true;
+    try { await S.link.connectGatt(); setConn('ok', 'Conectado'); return; } catch (e) { log('Reconexão falhou: ' + e.message); }
+    await sleep(Math.min(15000, 2000 * k));
+  }
+}
+
+function setConn(cls, txt) { $('#dConn').className = 'dot ' + cls; $('#sConn').textContent = txt; }
+
+async function startLink(link, label) {
+  S.link = link; S.a5extra = {}; S.cycle = 0; S.hist = [];
+  setConn('warn', 'Detectando protocolo…');
+  const p = await detectProto(link);
+  if (!p) {
+    setConn('bad', 'BMS não respondeu');
+    $('#envWarn').innerHTML = '<div class="errbox">O BMS conectou mas não respondeu a nenhum protocolo conhecido. Confira se o app SMART BMS está fechado, ligue “registrar bytes brutos” em Ajustes, tente de novo e me mande o registro.</div>';
+    stopLink(); return;
+  }
+  S.proto = p;
+  $('#sProto').textContent = label + ' · ' + PROTO[p].name;
+  setConn('ok', 'Conectado');
+  $('#btnDisc').disabled = false; $('#btnRec').disabled = false; $('#btnSnap').disabled = false;
+  $('#btnConnect').disabled = true; $('#btnSim').disabled = true;
+  if ($('#cfgWake').checked) requestWake();
+  pollLoop();
+}
+function stopLink() {
+  S.polling = false;
+  if (S.rec) stopRec();
+  if (S.link) S.link.close();
+  S.link = null; S.proto = null;
+  $('#btnDisc').disabled = true; $('#btnRec').disabled = true; $('#btnSnap').disabled = true;
+  $('#btnConnect').disabled = false; $('#btnSim').disabled = false;
+  $('#sProto').textContent = '';
+  setConn('', 'Desconectado');
+  releaseWake();
+}
+
+$('#btnConnect').onclick = async () => {
+  if (!navigator.bluetooth) { envCheck(true); return; }
+  try {
+    const dev = await navigator.bluetooth.requestDevice({acceptAllDevices: true, optionalServices: [0xFFF0]});
+    S.device = dev;
+    setConn('warn', 'Conectando em ' + (dev.name || 'BMS') + '…');
+    const l = new BleLink();
+    l.onDisconnect = () => { log('Bluetooth desconectou.'); if (S.polling) setConn('warn', 'Desconectado, tentando de novo…'); };
+    await l.open(dev);
+    await startLink(l, dev.name || 'BMS');
+  } catch (e) {
+    log('Falha ao conectar: ' + e.message);
+    setConn('bad', e.name === 'NotFoundError' ? 'Nenhum aparelho escolhido' : 'Falha: ' + e.message);
+    if (/service/i.test(e.message)) $('#envWarn').innerHTML = '<div class="errbox">O aparelho escolhido não tem o serviço Bluetooth do Daly (FFF0). Escolha outro na lista; o BMS costuma aparecer como “DL-…”.</div>';
+  }
+};
+$('#btnSim').onclick = () => startLink(new SimLink(Number($('#cfgSimCap').value), $('#cfgSimProto').value), 'Simulação');
+$('#btnDisc').onclick = () => stopLink();
+
+/* ---------- Wake Lock: mantém a tela ligada ---------- */
+async function requestWake() {
+  try { if ('wakeLock' in navigator) { S.wake = await navigator.wakeLock.request('screen'); $('#sWake').textContent = '☀ tela ligada'; S.wake.addEventListener('release', () => { $('#sWake').textContent = ''; }); } else $('#sWake').textContent = '⚠ sem bloqueio de tela'; }
+  catch (e) { $('#sWake').textContent = '⚠ tela pode apagar'; }
+}
+function releaseWake() { try { S.wake && S.wake.release(); } catch (e) {} S.wake = null; $('#sWake').textContent = ''; }
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') { if (S.link && $('#cfgWake').checked) requestWake(); }
+  else if (S.rec) { S.rec.hiddenAt = Date.now(); }
+});
+
+/* =====================================================================
+   AMOSTRA NOVA: tela ao vivo + gravação
+   ===================================================================== */
+function onSample(s) {
+  S.last = s;
+  const c = s.cells.filter(isFinite);
+  const avg = mean(c), vmin = Math.min(...c), vmax = Math.max(...c);
+  s.dV = (vmax - vmin) * 1000;
+  S.hist.push({t: s.t, dV: s.dV, I: s.I}); const cut = Date.now() - 600000; while (S.hist.length && S.hist[0].t < cut) S.hist.shift();
+  renderLive(s, avg, vmin, vmax);
+  if (S.rec) recordSample(s);
+}
+
+function renderLive(s, avg, vmin, vmax) {
+  $('#kV').textContent = fmt(s.V, 1);
+  $('#kVsum').textContent = 'média do grupo ' + fmt(avg, 3) + ' V';
+  const dis = s.I >= 0;
+  $('#kIlab').textContent = Math.abs(s.I) < 0.2 ? 'Corrente (parado)' : dis ? 'Descarga' : 'Carga';
+  $('#kI').textContent = fmt(Math.abs(s.I), 1);
+  $('#kP').textContent = (Math.abs(s.I) < 0.2 ? '0' : fmt(Math.abs(s.V * s.I), 0)) + ' W';
+  $('#kSOC').textContent = fmt(s.SOC, 1);
+  $('#kAh').textContent = s.AhRem != null ? 'restam ' + fmt(s.AhRem, 1) + ' Ah' : '';
+  $('#kDV').textContent = fmt(s.dV, 0);
+  const iMin = s.cells.indexOf(vmin) + 1, iMax = s.cells.indexOf(vmax) + 1;
+  $('#kDVsub').innerHTML = `menor G${iMin} · maior G${iMax} ` + (s.dV <= 30 ? '<span class="chip g">bom</span>' : s.dV <= 80 ? '<span class="chip y">atenção</span>' : '<span class="chip r">alto</span>');
+  $('#kT').textContent = s.temps && s.temps.length ? fmt(Math.max(...s.temps), 0) : '—';
+  $('#kTsub').textContent = s.temps && s.temps.length ? s.temps.map(t => t + '°').join(' · ') : 'sem sensores';
+  // grupos: escala do desvio fixa em ±max(20 mV, maior desvio)
+  const span = Math.max(20, ...s.cells.map(v => Math.abs(v - avg) * 1000));
+  $('#cellScale').textContent = `Barra: desvio da média, escala ±${Math.round(span)} mV. Média ${fmt(avg, 3)} V.`;
+  const box = $('#cells');
+  if (box.children.length !== s.cells.length || !box.firstElementChild.classList.contains('cell')) {
+    box.innerHTML = s.cells.map((_, i) => `<div class="cell" id="c${i}"><span class="tag"></span><div class="n">G${i + 1}</div><div class="cv"></div><div class="dv"></div><div class="bar"><i></i></div></div>`).join('');
+  }
+  s.cells.forEach((v, i) => {
+    const el = box.children[i], d = (v - avg) * 1000, h = Math.min(50, Math.abs(d) / span * 50);
+    el.querySelector('.cv').textContent = isFinite(v) ? v.toFixed(3).replace('.', ',') : '—';
+    el.querySelector('.dv').textContent = (d >= 0 ? '+' : '') + d.toFixed(0) + ' mV';
+    const bar = el.querySelector('i');
+    bar.style.background = Math.abs(d) < 5 ? 'var(--neutral)' : d < 0 ? 'var(--orange)' : 'var(--blue)';
+    if (d >= 0) { bar.style.bottom = '50%'; bar.style.top = ''; } else { bar.style.top = '50%'; bar.style.bottom = ''; }
+    bar.style.height = Math.max(1, h) + '%';
+    el.classList.toggle('min', i + 1 === iMin && s.dV > 5); el.classList.toggle('max', i + 1 === iMax && s.dV > 5);
+    el.querySelector('.tag').textContent = (i + 1 === iMin && s.dV > 5) ? '▼' : (i + 1 === iMax && s.dV > 5) ? '▲' : '';
+    el.querySelector('.tag').style.color = i + 1 === iMin ? 'var(--orange)' : 'var(--blue)';
+    el.classList.toggle('bal', !!(s.bal && s.bal[i]));
+  });
+  if (S.hist.length > 1) {
+    const xs = S.hist.map(h => (h.t - S.hist[S.hist.length - 1].t) / 60000);
+    timeChart($('#cvLiveDV'), xs, [{y: S.hist.map(h => h.dV), color: 'var(--violet)', name: 'Diferença'}], {unit: 'mV', xUnit: 'min', yMin: 0, xFmt: x => fmt(x, 1) + ' min'});
+    timeChart($('#cvLiveI'), xs, [{y: S.hist.map(h => h.I), color: 'var(--blue)', name: 'Corrente'}], {unit: 'A', xUnit: 'min', zero: true, xFmt: x => fmt(x, 1) + ' min'});
+  }
+  if (S.rec) {
+    $('#kRecT').textContent = fmtDur((s.t - S.rec.t0) / 1000).replace(/ \d+ s$/, '');
+    $('#kRecSub').textContent = `${S.rec.n} amostras · ${fmt(S.rec.Ah, 2)} Ah · ${fmt(S.rec.Wh, 0)} Wh`;
+  }
+}
+
+/* =====================================================================
+   ARMAZENAMENTO (IndexedDB)
+   sessions: {id, t0, t1, n, proto, name, nCells}
+   samples:  {sid, t, V, I, SOC, AhRem, c:[V], T:[°C], b:bits balanceamento, gap}
+   snaps:    {id, t, cells, V, I, note}
+   ===================================================================== */
+let DB;
+function openDB() {
+  return new Promise((res, rej) => {
+    const r = indexedDB.open('registradorDaly', 1);
+    r.onupgradeneeded = () => { const d = r.result; d.createObjectStore('sessions', {keyPath: 'id'}); const s = d.createObjectStore('samples', {autoIncrement: true}); s.createIndex('sid', 'sid'); d.createObjectStore('snaps', {keyPath: 'id'}); };
+    r.onsuccess = () => { DB = r.result; res(DB); };
+    r.onerror = () => rej(r.error);
+  });
+}
+const tx = (store, mode = 'readonly') => DB.transaction(store, mode).objectStore(store);
+const reqP = r => new Promise((res, rej) => { r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+const putP = (store, v) => reqP(tx(store, 'readwrite').put(v));
+const addP = (store, v) => reqP(tx(store, 'readwrite').add(v));
+const allP = store => reqP(tx(store).getAll());
+const samplesOf = sid => reqP(tx('samples').index('sid').getAll(sid));
+async function deleteSession(sid) {
+  await new Promise((res, rej) => {
+    const t = DB.transaction(['samples', 'sessions'], 'readwrite');
+    const idx = t.objectStore('samples').index('sid');
+    idx.openKeyCursor(IDBKeyRange.only(sid)).onsuccess = e => { const c = e.target.result; if (c) { t.objectStore('samples').delete(c.primaryKey); c.continue(); } };
+    t.objectStore('sessions').delete(sid);
+    t.oncomplete = res; t.onerror = () => rej(t.error);
+  });
+}
+
+/* ---------- Gravação ---------- */
+$('#btnRec').onclick = () => S.rec ? stopRec() : startRec();
+async function startRec() {
+  const id = Date.now();
+  S.rec = {id, t0: id, n: 0, Ah: 0, Wh: 0, lastT: null, gapPending: false};
+  await putP('sessions', {id, t0: id, t1: id, n: 0, proto: S.proto, name: 'Descarga ' + fmtDate(id), sim: S.link instanceof SimLink});
+  $('#btnRec').classList.add('on'); $('#btnRec').textContent = '■ Parar';
+  $('#sRec').textContent = '● gravando';
+  try { navigator.storage && navigator.storage.persist && navigator.storage.persist(); } catch (e) {}
+}
+async function stopRec() {
+  const r = S.rec; S.rec = null;
+  $('#btnRec').classList.remove('on'); $('#btnRec').textContent = '● Gravar'; $('#sRec').textContent = '';
+  $('#kRecT').textContent = '—'; $('#kRecSub').textContent = r ? `última: ${r.n} amostras, ${fmt(r.Ah, 2)} Ah` : '';
+  if (r) { const ss = await reqP(tx('sessions').get(r.id)); if (ss) { ss.t1 = Date.now(); ss.n = r.n; ss.Ah = r.Ah; ss.Wh = r.Wh; ss.closed = true; await putP('sessions', ss); } }
+  listSessions();
+}
+async function recordSample(s) {
+  const r = S.rec;
+  if (r.lastT) { const dt = (s.t - r.lastT) / 1000; if (dt < 10) { r.Ah += s.I * dt / 3600; r.Wh += s.V * s.I * dt / 3600; } else r.gapPending = true; }
+  r.lastT = s.t;
+  let bits = 0; if (s.bal) s.bal.forEach((b, i) => { if (b) bits |= (1 << i); });
+  const rec = {sid: r.id, t: s.t, V: s.V, I: Math.round(s.I * 10) / 10, SOC: s.SOC, AhRem: s.AhRem ?? null,
+    c: s.cells.map(v => Math.round(v * 1000)), T: s.temps || [], b: bits};
+  if (r.gapPending) { rec.gap = 1; r.gapPending = false; }
+  r.n++;
+  try {
+    await addP('samples', rec);
+    if (r.n % 30 === 1) { const ss = await reqP(tx('sessions').get(r.id)); if (ss) { ss.t1 = s.t; ss.n = r.n; ss.Ah = r.Ah; ss.Wh = r.Wh; ss.nCells = s.cells.length; await putP('sessions', ss); } }
+  } catch (e) { log('Erro ao salvar: ' + e.message); }
+}
+
+/* ---------- Lista de gravações ---------- */
+async function listSessions() {
+  const ss = (await allP('sessions')).sort((a, b) => b.id - a.id);
+  const el = $('#sessList');
+  el.innerHTML = ss.length ? '' : '<div class="muted">Nenhuma gravação ainda.</div>';
+  for (const s of ss) {
+    const d = document.createElement('div'); d.className = 'it';
+    d.innerHTML = `<div><b>${s.name}</b>${s.sim ? ' <span class="chip y">simulação</span>' : ''}<div class="tiny">${fmtDur((s.t1 - s.t0) / 1000)} · ${s.n} amostras · ${fmt(s.Ah || 0, 2)} Ah · ${fmt(s.Wh || 0, 0)} Wh</div></div>
+      <div class="row"><button class="small" data-a="csv">CSV</button><button class="small" data-a="ana">Analisar</button><button class="small" data-a="del">Apagar</button></div>`;
+    d.querySelector('[data-a=csv]').onclick = () => exportCSV(s);
+    d.querySelector('[data-a=ana]').onclick = async () => { showTab('ana'); $('#anaSel').value = String(s.id); runAnalysisFromSession(s.id); };
+    d.querySelector('[data-a=del]').onclick = async () => { if (S.rec && S.rec.id === s.id) return alert('Pare a gravação antes de apagar.'); if (confirm('Apagar a gravação “' + s.name + '”? Isso não pode ser desfeito.')) { await deleteSession(s.id); listSessions(); } };
+    el.appendChild(d);
+  }
+  const sel = $('#anaSel'), cur = sel.value;
+  sel.innerHTML = '<option value="">— escolha uma gravação —</option>' + ss.map(s => `<option value="${s.id}">${s.name}${s.sim ? ' (simulação)' : ''}</option>`).join('');
+  if (cur) sel.value = cur;
+  if (navigator.storage && navigator.storage.estimate) { const e = await navigator.storage.estimate(); $('#storeInfo').textContent = `Usado: ${fmt(e.usage / 1e6, 1)} MB de ${fmt(e.quota / 1e6, 0)} MB`; }
+}
+$('#btnRefreshSess').onclick = listSessions;
+
+/* ---------- CSV ----------
+   Separador vírgula, decimal ponto (abre no Google Planilhas e no LibreOffice escolhendo "vírgula").
+   Colunas: data_hora, t_s, V_total_V, I_desc_A (descarga +), P_W, SOC_pct, Ah_rest_Ah, Ah_desc_Ah, Wh_desc_Wh,
+            dV_mV, G_min, G_max, falha (1 = houve buraco antes desta linha), T1_C..Tn_C, G01_V..Gnn_V, bal_bits */
+async function sessionRows(sid) {
+  const sm = (await samplesOf(sid)).sort((a, b) => a.t - b.t);
+  const rows = []; let Ah = 0, Wh = 0, prev = null;
+  for (const x of sm) {
+    if (prev) { const dt = (x.t - prev.t) / 1000; if (dt < 10) { Ah += x.I * dt / 3600; Wh += x.V * x.I * dt / 3600; } }
+    rows.push({t: (x.t - sm[0].t) / 1000, ts: x.t, V: x.V, I: x.I, SOC: x.SOC, AhRem: x.AhRem, Ah, Wh, cells: x.c.map(v => v / 1000), T: x.T, gap: x.gap || 0, b: x.b || 0});
+    prev = x;
+  }
+  return rows;
+}
+async function exportCSV(s) {
+  const rows = await sessionRows(s.id);
+  if (!rows.length) return alert('Gravação vazia.');
+  const n = Math.max(...rows.map(r => r.cells.length)), nt = Math.max(0, ...rows.map(r => r.T.length));
+  const head = ['data_hora', 't_s', 'V_total_V', 'I_desc_A', 'P_W', 'SOC_pct', 'Ah_rest_Ah', 'Ah_desc_Ah', 'Wh_desc_Wh', 'dV_mV', 'G_min', 'G_max', 'falha'];
+  for (let i = 1; i <= nt; i++) head.push('T' + i + '_C');
+  for (let i = 1; i <= n; i++) head.push('G' + String(i).padStart(2, '0') + '_V');
+  head.push('bal_bits');
+  const lines = [head.join(',')];
+  for (const r of rows) {
+    const c = r.cells, vmin = Math.min(...c), vmax = Math.max(...c);
+    const L = [new Date(r.ts).toISOString(), r.t.toFixed(1), r.V.toFixed(1), r.I.toFixed(1), (r.V * r.I).toFixed(0), r.SOC.toFixed(1), r.AhRem == null ? '' : r.AhRem.toFixed(1),
+      r.Ah.toFixed(3), r.Wh.toFixed(1), ((vmax - vmin) * 1000).toFixed(0), c.indexOf(vmin) + 1, c.indexOf(vmax) + 1, r.gap];
+    for (let i = 0; i < nt; i++) L.push(r.T[i] ?? '');
+    for (let i = 0; i < n; i++) L.push(c[i] != null && isFinite(c[i]) ? c[i].toFixed(3) : '');
+    L.push(r.b);
+    lines.push(L.join(','));
+  }
+  const name = 'descarga_daly_' + new Date(s.t0).toISOString().slice(0, 16).replace(/[:T]/g, '-') + (s.sim ? '_simulacao' : '') + '.csv';
+  const blob = new Blob([lines.join('\n') + '\n'], {type: 'text/csv'});
+  const file = new File([blob], name, {type: 'text/csv'});
+  // No Android, o menu de compartilhar permite mandar direto (WhatsApp, Drive, e-mail).
+  if (navigator.canShare && navigator.canShare({files: [file]}) && confirm('Compartilhar o arquivo (WhatsApp, Drive, e-mail)?\nCancelar = só baixar.')) {
+    try { await navigator.share({files: [file], title: name}); return; } catch (e) { if (e.name === 'AbortError') return; }
+  }
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click();
+  setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 2000);
+}
+
+/* ---------- Fotos em repouso ---------- */
+$('#btnSnap').onclick = async () => {
+  const s = S.last; if (!s) return;
+  if (Math.abs(s.I) > 0.5 && !confirm(`A corrente agora é ${fmt(s.I, 1)} A. A foto em repouso precisa de corrente ≈ 0. Salvar mesmo assim?`)) return;
+  await putP('snaps', {id: Date.now(), t: Date.now(), V: s.V, I: s.I, cells: s.cells.slice(), note: $('#snapNote').value});
+  $('#snapNote').value = ''; listSnaps();
+};
+async function listSnaps() {
+  const sn = (await allP('snaps')).sort((a, b) => a.t - b.t);
+  $('#snapList').innerHTML = sn.length ? sn.map(x => { const c = x.cells, a = mean(c); return `<div class="it"><div><b>${fmtDate(x.t)}</b> ${x.note ? '· ' + x.note : ''}<div class="tiny">${fmt(x.V, 1)} V · I ${fmt(x.I, 1)} A · diferença ${fmt((Math.max(...c) - Math.min(...c)) * 1000, 0)} mV · menor G${c.indexOf(Math.min(...c)) + 1}</div></div><button class="small" data-del="${x.id}">Apagar</button></div>`; }).join('') : '<div class="muted">Nenhuma foto ainda.</div>';
+  $$('#snapList [data-del]').forEach(b => b.onclick = async () => { if (confirm('Apagar esta foto?')) { await reqP(tx('snaps', 'readwrite').delete(Number(b.dataset.del))); listSnaps(); } });
+  const opts = sn.map(x => `<option value="${x.id}">${fmtDate(x.t)}${x.note ? ' · ' + x.note : ''}</option>`).join('');
+  $('#snapA').innerHTML = opts; $('#snapB').innerHTML = opts;
+  if (sn.length > 1) $('#snapB').value = String(sn[sn.length - 1].id);
+}
+$('#btnSnapCmp').onclick = async () => {
+  const A = await reqP(tx('snaps').get(Number($('#snapA').value))), B = await reqP(tx('snaps').get(Number($('#snapB').value)));
+  if (!A || !B || A.id === B.id) { $('#snapCmp').innerHTML = '<p class="muted">Escolha duas fotos diferentes.</p>'; return; }
+  const days = (B.t - A.t) / 86400000, ma = mean(A.cells), mb = mean(B.cells);
+  // autodescarga relativa: quanto cada grupo caiu em relação à média do pacote, em mV/dia
+  const rel = A.cells.map((v, i) => ((B.cells[i] - mb) - (v - ma)) * 1000 / days);
+  const rows = rel.map((r, i) => ({i, r, a: A.cells[i], b: B.cells[i]}));
+  const worst = rows.slice().sort((x, y) => x.r - y.r)[0];
+  $('#snapCmp').innerHTML = `<p>${fmt(days, 1)} dias entre as fotos. Queda média do pacote: ${fmt((ma - mb) * 1000, 0)} mV por grupo (${fmt((ma - mb) * 1000 / days, 1)} mV/dia).</p>
+    <p>${worst.r < -3 ? `<span class="chip r">atenção</span> O grupo <b>G${worst.i + 1}</b> perdeu ${fmt(-worst.r, 1)} mV/dia a mais que a média. Isso sugere autodescarga maior (célula com fuga) ou consumo do balanceador nesse grupo.` : '<span class="chip g">ok</span> Nenhum grupo se afastou mais que 3 mV/dia da média.'}</p>
+    <div class="chartbox"><canvas id="cvSnap" height="170"></canvas><div class="tip"></div></div>
+    <div class="tablewrap"><table><tr><th>Grupo</th><th>Antes (V)</th><th>Depois (V)</th><th>Relativo (mV/dia)</th></tr>${rows.map(x => `<tr class="${x.r < -3 ? 'flag' : ''}"><td>G${x.i + 1}</td><td>${x.a.toFixed(3)}</td><td>${x.b.toFixed(3)}</td><td>${fmt(x.r, 1)}</td></tr>`).join('')}</table></div>`;
+  barChart($('#cvSnap'), rel, {unit: 'mV/dia', diverging: true, name: 'Autodescarga relativa'});
+};
+
+/* =====================================================================
+   ANÁLISE
+   ===================================================================== */
+$('#btnAna').onclick = () => { const v = $('#anaSel').value; if (v) runAnalysisFromSession(Number(v)); };
+$('#anaFile').onchange = async e => { const f = e.target.files[0]; if (!f) return; const txt = await f.text(); try { const rows = parseCSV(txt); analyze(rows, f.name); } catch (err) { $('#anaOut').innerHTML = `<div class="errbox">Não consegui ler o CSV: ${err.message}</div>`; } e.target.value = ''; };
+async function runAnalysisFromSession(id) { const ss = await reqP(tx('sessions').get(id)); const rows = await sessionRows(id); analyze(rows, ss ? ss.name : 'gravação'); }
+
+function parseCSV(txt) {
+  const lines = txt.trim().split(/\r?\n/); const sep = lines[0].includes(';') && !lines[0].includes(',') ? ';' : ',';
+  const H = lines[0].split(sep).map(h => h.trim());
+  const col = n => H.indexOf(n), gcols = H.map((h, i) => /^G\d+_V$/.test(h) ? i : -1).filter(i => i >= 0), tcols = H.map((h, i) => /^T\d+_C$/.test(h) ? i : -1).filter(i => i >= 0);
+  if (col('t_s') < 0 || !gcols.length) throw new Error('faltam as colunas t_s e G01_V…');
+  const num = s => s === '' || s == null ? NaN : Number(String(s).replace(',', '.'));
+  const rows = [];
+  for (let k = 1; k < lines.length; k++) {
+    const p = lines[k].split(sep); if (p.length < H.length - 1) continue;
+    rows.push({t: num(p[col('t_s')]), V: num(p[col('V_total_V')]), I: num(p[col('I_desc_A')]), SOC: num(p[col('SOC_pct')]), AhRem: num(p[col('Ah_rest_Ah')]),
+      Ah: num(p[col('Ah_desc_Ah')]), Wh: num(p[col('Wh_desc_Wh')]), cells: gcols.map(i => num(p[i])), T: tcols.map(i => num(p[i])).filter(isFinite), gap: num(p[col('falha')]) || 0, ts: Date.parse(p[col('data_hora')])});
+  }
+  return rows;
+}
+
+/* Núcleo da análise. rows: [{t (s), V, I (descarga +), cells[V], Ah, Wh, T[]}] */
+function analyze(rows, title) {
+  const out = $('#anaOut');
+  rows = rows.filter(r => r.cells.every(isFinite) && isFinite(r.I));
+  if (rows.length < 20) { out.innerHTML = '<div class="warnbox">Poucos dados (menos de 20 amostras completas).</div>'; return; }
+  const n = rows[0].cells.length, N = rows.length;
+  const dur = rows[N - 1].t - rows[0].t;
+  const Ah = rows[N - 1].Ah, Wh = rows[N - 1].Wh;
+  const Ipk = Math.max(...rows.map(r => r.I));
+  const avgRow = r => mean(r.cells);
+
+  // 1) Resistência por grupo: degraus de corrente entre amostras vizinhas.
+  //    R_i = -ΔV_i / ΔI (descarga positiva). Também a parte relativa: -Δ(V_i - média)/ΔI, que
+  //    cancela a variação comum (polarização lenta, SOC) e é menos ruidosa.
+  const dIth = Math.max(3, 0.15 * Ipk);
+  const ev = [];
+  for (let k = 1; k < N; k++) { const a = rows[k - 1], b = rows[k], dt = b.t - a.t, dI = b.I - a.I; if (dt > 0 && dt <= 3.5 && Math.abs(dI) >= dIth && !b.gap) ev.push([a, b, dI]); }
+  const Rpack = median(ev.map(([a, b, dI]) => -(b.V - a.V) / dI));
+  const Rrel = Array.from({length: n}, (_, i) => median(ev.map(([a, b, dI]) => -((b.cells[i] - avgRow(b)) - (a.cells[i] - avgRow(a))) / dI)));
+  const Rmean = median(ev.map(([a, b, dI]) => -(avgRow(b) - avgRow(a)) / dI));
+  const R = Rrel.map(r => Rmean + r);                         // Ω por grupo
+  const Rok = ev.length >= 5 && isFinite(Rmean);
+  const Rmed = median(R);
+
+  // 2) Tensão corrigida pela resistência (aproxima a tensão sem carga): Vc_i = V_i + I·R_i,
+  //    suavizada por média móvel de ~30 s.
+  const Ruse = Rok ? R : new Array(n).fill(0);
+  const per = Math.max(0.5, median(rows.slice(1).map((r, k) => r.t - rows[k].t)));
+  const win = Math.max(1, Math.round(30 / per));
+  const Vc = rows.map(r => r.cells.map((v, i) => v + r.I * Ruse[i]));
+  const smooth = Array.from({length: n}, (_, i) => { const o = new Array(N); let s = 0; const q = []; for (let k = 0; k < N; k++) { q.push(Vc[k][i]); s += Vc[k][i]; if (q.length > win) s -= q.shift(); o[k] = s / q.length; } return o; });
+  const devAt = k => { const m = mean(smooth.map(s => s[k])); return smooth.map(s => (s[k] - m) * 1000); };
+  const k0 = Math.min(N - 1, win), k1 = N - 1;
+  const dev0 = devAt(k0), dev1 = devAt(k1);
+  const drift = dev1.map((d, i) => d - dev0[i]);              // mV: negativo = ficou para trás na descarga
+
+  // 3) Capacidade relativa: converte a tensão corrigida do início e do fim em SOC (curva OCV genérica
+  //    de Li-ion NMC, tabela OCV acima) e divide os Ah entregues pela fração de SOC que cada grupo perdeu:
+  //    cap_i = Ah / (SOC_i,ini - SOC_i,fim). Normalizado pela mediana. Só vale com descarga profunda.
+  const socOf = v => { if (v <= OCV[0][1]) return 0; for (let j = 1; j < OCV.length; j++) if (v <= OCV[j][1]) { const [s0, v0] = OCV[j - 1], [s1, v1] = OCV[j]; return s0 + (s1 - s0) * (v - v0) / (v1 - v0); } return 100; };
+  const kEnd = (() => { let best = N - 1, bv = Infinity; for (let k = k0; k < N; k++) { const m = mean(smooth.map(s => s[k])); if (m < bv) { bv = m; best = k; } } return best; })();
+  const dSoc = smooth.map(s => socOf(s[k0]) - socOf(s[kEnd]));
+  const AhUsed = rows[kEnd].Ah - rows[k0].Ah;
+  const capAbs = dSoc.map(d => d > 5 ? AhUsed / (d / 100) : NaN);
+  const capMed = median(capAbs);
+  const capRel = capAbs.map(c => c / capMed * 100);
+  const deepEnough = median(dSoc) > 50 && AhUsed > 0;
+  const Vth = mean(smooth.map(s => s[kEnd]));
+  // 4) Repouso no início e no fim
+  const restIdx = rows.map((r, k) => Math.abs(r.I) < 0.5 ? k : -1).filter(k => k >= 0);
+  const spread = r => (Math.max(...r.cells) - Math.min(...r.cells)) * 1000;
+  const restStart = restIdx.length && restIdx[0] < N * 0.1 ? rows[restIdx[0]] : null;
+  const restEnd = restIdx.length && restIdx[restIdx.length - 1] > N * 0.9 ? rows[restIdx[restIdx.length - 1]] : null;
+
+  // 5) Afundamento no pico: desvio de cada grupo na amostra de maior corrente
+  const kPk = rows.findIndex(r => r.I === Ipk);
+  const sagPk = rows[kPk].cells.map(v => (v - avgRow(rows[kPk])) * 1000);
+
+  // Bandeiras por grupo
+  const groups = Array.from({length: n}, (_, i) => {
+    const f = [];
+    if (Rok && R[i] > 1.3 * Rmed) f.push(['r', 'resistência alta']);
+    if (drift[i] < -25) f.push(['r', 'cai antes dos outros']);
+    else if (drift[i] < -12) f.push(['y', 'tende a cair antes']);
+    if (deepEnough && capRel[i] < 93) f.push(['r', 'capacidade menor']);
+    return {i, R: R[i], drift: drift[i], cap: capRel[i], sag: sagPk[i], vmin: Math.min(...rows.map(r => r.cells[i])), f};
+  });
+  const bad = groups.filter(g => g.f.some(x => x[0] === 'r'));
+  const gapCount = rows.filter(r => r.gap).length;
+
+  let verdict;
+  if (!bad.length) verdict = `<div class="okbox"><b>Nenhum grupo se destacou.</b> Se a bateria desequilibra mesmo assim, o mais provável é balanceamento insuficiente no fim da carga ou autodescarga diferente. Use a aba Repouso para medir isso.</div>`;
+  else verdict = `<div class="warnbox"><b>Grupos suspeitos: ${bad.map(g => 'G' + (g.i + 1)).join(', ')}.</b> ${bad.map(g => `G${g.i + 1}: ${g.f.map(x => x[1]).join(', ')}`).join('; ')}. Antes de trocar células, confira a solda/parafuso do fio de balanceamento e das barras desse grupo: um contato ruim também aparece como “resistência alta”.</div>`;
+
+  out.innerHTML = `
+  <h2>${title}</h2>
+  <div class="tiles">
+    <div class="tile"><div class="k">Duração</div><div class="v" style="font-size:19px">${fmtDur(dur)}</div><div class="sub">${N} amostras, a cada ${fmt(per, 1)} s${gapCount ? ` · ${gapCount} buraco(s)` : ''}</div></div>
+    <div class="tile"><div class="k">Energia entregue</div><div class="v">${fmt(Ah, 2)}<span class="u">Ah</span></div><div class="sub">${fmt(Wh, 0)} Wh</div></div>
+    <div class="tile"><div class="k">Tensão total</div><div class="v" style="font-size:19px">${fmt(rows[0].V, 1)} → ${fmt(rows[N - 1].V, 1)} V</div><div class="sub">mínima ${fmt(Math.min(...rows.map(r => r.V)), 1)} V</div></div>
+    <div class="tile"><div class="k">Corrente de pico</div><div class="v">${fmt(Ipk, 1)}<span class="u">A</span></div><div class="sub">${fmt(Ipk * rows[kPk].V, 0)} W</div></div>
+    <div class="tile"><div class="k">Resistência do pacote</div><div class="v">${Rok ? fmt(Rpack * 1000, 0) : '—'}<span class="u">mΩ</span></div><div class="sub">${ev.length} arrancadas usadas</div></div>
+    <div class="tile"><div class="k">Diferença em repouso</div><div class="v" style="font-size:19px">${restStart ? fmt(spread(restStart), 0) : '—'} → ${restEnd ? fmt(spread(restEnd), 0) : '—'} mV</div><div class="sub">início → fim (I &lt; 0,5 A)</div></div>
+  </div>
+  ${verdict}
+  ${!Rok ? '<div class="warnbox">Poucas arrancadas para estimar resistência (precisa de pelo menos 5 variações rápidas de corrente). As tensões não foram corrigidas pela carga.</div>' : ''}
+  ${!deepEnough ? '<div class="warnbox">A descarga foi curta ou parou na parte plana da curva. A “capacidade relativa” fica pouco confiável. Para essa medida, descarregue mais da metade da bateria (até ~3,5 V por grupo).</div>' : ''}
+
+  <div class="card"><b>Tensão total e corrente</b>
+    <div class="chartbox"><canvas id="cvV" height="150"></canvas><div class="tip"></div></div>
+    <div class="chartbox"><canvas id="cvI" height="120"></canvas><div class="tip"></div></div></div>
+
+  <div class="card"><b>Desvio de cada grupo em relação à média (tensão corrigida pela carga)</b>
+    <div class="legend"><span>${'−40 mV'}</span><span class="grad"></span><span>+40 mV</span><span>· cinza = na média, laranja = abaixo</span></div>
+    <div class="chartbox"><canvas id="cvHeat" height="${Math.max(220, n * 14 + 30)}"></canvas><div class="tip"></div></div></div>
+
+  <div class="card"><b>Resistência por grupo (mΩ)</b> <span class="tiny">linha tracejada = mediana</span>
+    <div class="chartbox"><canvas id="cvR" height="170"></canvas><div class="tip"></div></div></div>
+
+  <div class="card"><b>Afastamento durante a descarga (mV)</b> <span class="tiny">negativo = o grupo ficou para trás (menos capacidade)</span>
+    <div class="chartbox"><canvas id="cvDrift" height="170"></canvas><div class="tip"></div></div></div>
+
+  <div class="card"><b>Tabela por grupo</b>
+    <div class="tablewrap"><table>
+      <tr><th>Grupo</th><th>R (mΩ)</th><th>Afastam. (mV)</th><th>Cap. relativa</th><th>No pico (mV)</th><th>V mínima</th><th></th></tr>
+      ${groups.map(g => `<tr class="${g.f.length ? 'flag' : ''}"><td>G${g.i + 1}</td><td>${Rok ? fmt(g.R * 1000, 1) : '—'}</td><td>${fmt(g.drift, 0)}</td><td>${deepEnough && isFinite(g.cap) ? fmt(g.cap, 0) + '%' : '—'}</td><td>${fmt(g.sag, 0)}</td><td>${g.vmin.toFixed(3)}</td><td style="text-align:left">${g.f.map(x => `<span class="chip ${x[0]}">${x[1]}</span>`).join('')}</td></tr>`).join('')}
+    </table></div>
+    <p class="tiny">Cap. relativa: Ah entregues divididos pela queda de SOC de cada grupo (estimada pela tensão corrigida, curva Li-ion NMC genérica), em relação à mediana${isFinite(capMed) ? ` (mediana ≈ ${fmt(capMed, 1)} Ah por grupo)` : ''}. “No pico”: desvio da média na amostra de ${fmt(Ipk, 0)} A.</p>
+  </div>`;
+
+  const ds = downsample(rows, 1500);
+  const xs = ds.map(r => r.t / 60);
+  timeChart($('#cvV'), xs, [{y: ds.map(r => r.V), color: 'var(--blue)', name: 'Tensão total'}], {unit: 'V', xUnit: 'min', xFmt: x => fmt(x, 1) + ' min'});
+  timeChart($('#cvI'), xs, [{y: ds.map(r => r.I), color: 'var(--orange)', name: 'Corrente (descarga +)'}], {unit: 'A', zero: true, xUnit: 'min', xFmt: x => fmt(x, 1) + ' min'});
+  // mapa de calor com tensão corrigida suavizada
+  const step = Math.max(1, Math.floor(N / 600)), cols = [];
+  for (let k = 0; k < N; k += step) { const m = mean(smooth.map(s => s[k])); cols.push({t: rows[k].t / 60, d: smooth.map(s => (s[k] - m) * 1000)}); }
+  heatmap($('#cvHeat'), cols, n, 40);
+  if (Rok) barChart($('#cvR'), R.map(r => r * 1000), {unit: 'mΩ', ref: Rmed * 1000, name: 'Resistência', flag: v => v > 1.3 * Rmed * 1000});
+  else $('#cvR').parentElement.innerHTML = '<p class="muted">Sem dados suficientes.</p>';
+  barChart($('#cvDrift'), drift, {unit: 'mV', diverging: true, name: 'Afastamento'});
+}
+function downsample(rows, max) { if (rows.length <= max) return rows; const st = rows.length / max, o = []; for (let k = 0; k < max; k++) o.push(rows[Math.floor(k * st)]); o.push(rows[rows.length - 1]); return o; }
+
+/* =====================================================================
+   GRÁFICOS (canvas, sem bibliotecas)
+   ===================================================================== */
+const css = v => v.startsWith('var(') ? getComputedStyle(document.documentElement).getPropertyValue(v.slice(4, -1)).trim() : v;
+function prep(cv) {
+  const dpr = window.devicePixelRatio || 1, w = cv.clientWidth, h = Number(cv.getAttribute('height'));
+  cv.style.height = h + 'px'; cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr);
+  const g = cv.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, w, h);
+  g.font = '11px system-ui,sans-serif'; return {g, w, h};
+}
+function niceTicks(a, b, n = 4) { const span = b - a || 1, raw = span / n, p = Math.pow(10, Math.floor(Math.log10(raw))), m = raw / p, st = (m < 1.5 ? 1 : m < 3 ? 2 : m < 7 ? 5 : 10) * p; const o = []; for (let v = Math.ceil(a / st) * st; v <= b + 1e-9; v += st) o.push(+v.toFixed(10)); return o; }
+function tipOf(cv) { return cv.parentElement.querySelector('.tip'); }
+function showTip(cv, x, y, html) { const t = tipOf(cv); if (!t) return; t.innerHTML = html; t.style.display = 'block'; const w = cv.clientWidth; t.style.left = Math.min(Math.max(0, x + 12), w - t.offsetWidth) + 'px'; t.style.top = Math.max(0, y - 40) + 'px'; }
+function hideTip(cv) { const t = tipOf(cv); if (t) t.style.display = 'none'; }
+
+function timeChart(cv, xs, series, o = {}) {
+  const {g, w, h} = prep(cv), L = 44, Rm = 8, T = 8, B = 20;
+  let lo = Infinity, hi = -Infinity; series.forEach(s => s.y.forEach(v => { if (isFinite(v)) { lo = Math.min(lo, v); hi = Math.max(hi, v); } }));
+  if (o.yMin != null) lo = Math.min(lo, o.yMin); if (o.zero) { lo = Math.min(lo, 0); hi = Math.max(hi, 0); }
+  if (hi - lo < 1e-6) { hi += 1; lo -= 1; } const pad = (hi - lo) * 0.06; lo -= o.yMin != null && lo === o.yMin ? 0 : pad; hi += pad;
+  const x0 = xs[0], x1 = xs[xs.length - 1] === x0 ? x0 + 1 : xs[xs.length - 1];
+  const X = x => L + (x - x0) / (x1 - x0) * (w - L - Rm), Y = v => T + (1 - (v - lo) / (hi - lo)) * (h - T - B);
+  g.strokeStyle = '#2c2c2c'; g.fillStyle = css('var(--t3)'); g.lineWidth = 1;
+  for (const v of niceTicks(lo, hi)) { g.beginPath(); g.moveTo(L, Y(v) + .5); g.lineTo(w - Rm, Y(v) + .5); g.stroke(); g.textAlign = 'right'; g.fillText(fmt(v, Math.abs(hi - lo) < 5 ? 1 : 0), L - 5, Y(v) + 4); }
+  g.textAlign = 'left'; g.fillText(o.unit || '', 2, 10);
+  g.textAlign = 'center'; for (const v of niceTicks(x0, x1, 5)) g.fillText(fmt(v, Math.abs(x1 - x0) < 5 ? 1 : 0), X(v), h - 5);
+  if (o.xUnit) { g.textAlign = 'right'; g.fillText(o.xUnit, w - 2, h - 5); }
+  if (o.zero && lo < 0) { g.strokeStyle = '#555'; g.beginPath(); g.moveTo(L, Y(0) + .5); g.lineTo(w - Rm, Y(0) + .5); g.stroke(); }
+  for (const s of series) { g.strokeStyle = css(s.color); g.lineWidth = 2; g.lineJoin = 'round'; g.beginPath(); s.y.forEach((v, k) => { if (!isFinite(v)) return; k ? g.lineTo(X(xs[k]), Y(v)) : g.moveTo(X(xs[k]), Y(v)); }); g.stroke(); }
+  const move = e => {
+    const r = cv.getBoundingClientRect(), px = e.clientX - r.left; let best = 0, bd = Infinity;
+    xs.forEach((x, k) => { const d = Math.abs(X(x) - px); if (d < bd) { bd = d; best = k; } });
+    timeChart.redraw(cv); const gg = cv.getContext('2d');
+    gg.strokeStyle = '#888'; gg.lineWidth = 1; gg.beginPath(); gg.moveTo(X(xs[best]) + .5, T); gg.lineTo(X(xs[best]) + .5, h - B); gg.stroke();
+    series.forEach(s => { gg.fillStyle = css(s.color); gg.strokeStyle = css('var(--s1)'); gg.lineWidth = 2; gg.beginPath(); gg.arc(X(xs[best]), Y(s.y[best]), 4, 0, 7); gg.fill(); gg.stroke(); });
+    showTip(cv, px, e.clientY - r.top, `${o.xFmt ? o.xFmt(xs[best]) : xs[best]}<br>` + series.map(s => `${s.name}: <b>${fmt(s.y[best], Math.abs(hi - lo) < 5 ? 2 : 1)} ${o.unit || ''}</b>`).join('<br>'));
+  };
+  cv._draw = () => timeChart.drawOnly(cv, xs, series, o);
+  cv.onpointermove = move; cv.onpointerdown = move; cv.onpointerleave = () => { hideTip(cv); timeChart.redraw(cv); };
+}
+timeChart.redraw = cv => { cv._draw && cv._draw(); };
+timeChart.drawOnly = (cv, xs, series, o) => timeChart(cv, xs, series, o);
+
+function barChart(cv, vals, o = {}) {
+  const {g, w, h} = prep(cv), L = 44, Rm = 6, T = 10, B = 20, n = vals.length;
+  const fin = vals.filter(isFinite);
+  let lo = Math.min(0, ...fin), hi = Math.max(0, ...fin); if (o.ref != null) hi = Math.max(hi, o.ref);
+  if (o.diverging) { const m = Math.max(5, Math.abs(lo), Math.abs(hi)); lo = -m; hi = m; } else { lo = 0; }
+  hi += (hi - lo) * 0.08; if (o.diverging) lo -= (hi - lo) * 0.04;
+  const Y = v => T + (1 - (v - lo) / (hi - lo)) * (h - T - B), bw = (w - L - Rm) / n;
+  g.fillStyle = css('var(--t3)'); g.strokeStyle = '#2c2c2c';
+  for (const v of niceTicks(lo, hi)) { g.beginPath(); g.moveTo(L, Y(v) + .5); g.lineTo(w - Rm, Y(v) + .5); g.stroke(); g.textAlign = 'right'; g.fillText(fmt(v, Math.abs(hi - lo) < 5 ? 1 : 0), L - 5, Y(v) + 4); }
+  g.textAlign = 'left'; g.fillText(o.unit || '', 2, 10);
+  vals.forEach((v, i) => {
+    const x = L + i * bw + 1, bwi = Math.max(2, bw - 2);
+    g.textAlign = 'center'; g.fillStyle = css('var(--t3)'); if (n <= 24 || i % 2 === 0) g.fillText(String(i + 1), x + bwi / 2, h - 5);
+    if (!isFinite(v)) return;
+    let col = o.diverging ? (Math.abs(v) < 3 ? css('var(--neutral)') : v < 0 ? css('var(--orange)') : css('var(--blue)')) : (o.flag && o.flag(v) ? css('var(--orange)') : css('var(--blue)'));
+    const y0 = Y(0), y1 = Y(v), top = Math.min(y0, y1), hh = Math.max(1, Math.abs(y1 - y0));
+    g.fillStyle = col; roundRect(g, x, top, bwi, hh, 4, v >= 0); g.fill();
+  });
+  if (o.ref != null) { g.strokeStyle = '#bbb'; g.setLineDash([4, 4]); g.beginPath(); g.moveTo(L, Y(o.ref) + .5); g.lineTo(w - Rm, Y(o.ref) + .5); g.stroke(); g.setLineDash([]); }
+  const move = e => { const r = cv.getBoundingClientRect(), i = Math.floor((e.clientX - r.left - L) / bw); if (i < 0 || i >= n) return hideTip(cv); showTip(cv, e.clientX - r.left, e.clientY - r.top, `G${i + 1}<br>${o.name || ''}: <b>${fmt(vals[i], 1)} ${o.unit || ''}</b>`); };
+  cv.onpointermove = move; cv.onpointerdown = move; cv.onpointerleave = () => hideTip(cv);
+}
+function roundRect(g, x, y, w, h, r, topRound) { r = Math.min(r, w / 2, h); g.beginPath(); if (topRound) { g.moveTo(x, y + h); g.lineTo(x, y + r); g.quadraticCurveTo(x, y, x + r, y); g.lineTo(x + w - r, y); g.quadraticCurveTo(x + w, y, x + w, y + r); g.lineTo(x + w, y + h); } else { g.moveTo(x, y); g.lineTo(x, y + h - r); g.quadraticCurveTo(x, y + h, x + r, y + h); g.lineTo(x + w - r, y + h); g.quadraticCurveTo(x + w, y + h, x + w, y + h - r); g.lineTo(x + w, y); } g.closePath(); }
+
+/* Mapa de calor: linhas = grupos, colunas = tempo. Divergente laranja (abaixo) – cinza – azul (acima). */
+function heatmap(cv, cols, n, lim) {
+  const {g, w, h} = prep(cv), L = 34, Rm = 6, T = 4, B = 20;
+  const cw = (w - L - Rm) / cols.length, rh = (h - T - B) / n;
+  const A = [231, 102, 36], M = [74, 74, 74], Z = [51, 140, 237];
+  const mix = (a, b, f) => a.map((x, i) => Math.round(x + (b[i] - x) * f));
+  const color = d => { const f = Math.max(-1, Math.min(1, d / lim)); const c = f < 0 ? mix(M, A, -f) : mix(M, Z, f); return `rgb(${c})`; };
+  cols.forEach((c, k) => c.d.forEach((d, i) => { g.fillStyle = color(d); g.fillRect(L + k * cw, T + i * rh, Math.ceil(cw) + 0.5, Math.max(1, rh - 1)); }));
+  g.fillStyle = css('var(--t3)'); g.textAlign = 'right';
+  for (let i = 0; i < n; i++) if (rh >= 10 || i % 2 === 0) g.fillText('G' + (i + 1), L - 4, T + i * rh + rh / 2 + 4);
+  g.textAlign = 'center'; const t0 = cols[0].t, t1 = cols[cols.length - 1].t;
+  for (const v of niceTicks(t0, t1, 5)) g.fillText(fmt(v, (t1 - t0) < 5 ? 1 : 0) + ' min', L + (v - t0) / (t1 - t0 || 1) * (w - L - Rm), h - 5);
+  const move = e => { const r = cv.getBoundingClientRect(), k = Math.floor((e.clientX - r.left - L) / cw), i = Math.floor((e.clientY - r.top - T) / rh); if (k < 0 || k >= cols.length || i < 0 || i >= n) return hideTip(cv); showTip(cv, e.clientX - r.left, e.clientY - r.top, `G${i + 1} · ${fmt(cols[k].t, 1)} min<br>desvio: <b>${fmt(cols[k].d[i], 0)} mV</b>`); };
+  cv.onpointermove = move; cv.onpointerdown = move; cv.onpointerleave = () => hideTip(cv);
+}
+
+/* =====================================================================
+   AMBIENTE: avisa se o Web Bluetooth não está disponível aqui
+   ===================================================================== */
+function envCheck(force) {
+  const box = $('#envWarn');
+  let allowed = true;
+  try { if (document.featurePolicy && document.featurePolicy.allowsFeature) allowed = document.featurePolicy.allowsFeature('bluetooth'); } catch (e) {}
+  const inFrame = window.top !== window.self;
+  if (!navigator.bluetooth || !allowed || !window.isSecureContext) {
+    box.innerHTML = `<div class="errbox"><b>O Bluetooth não está liberado nesta página.</b><br>
+      ${!window.isSecureContext ? 'A página precisa abrir por https:// ou localhost. ' : ''}${inFrame ? 'Ela está dentro de uma moldura (iframe) que bloqueia o Bluetooth. ' : ''}${!navigator.bluetooth ? 'Este navegador não tem Web Bluetooth: use o <b>Chrome no Android</b> (ou Chrome/Edge no computador). ' : ''}
+      A simulação funciona mesmo assim.</div>`;
+    return false;
+  }
+  if (force) box.innerHTML = '';
+  return true;
+}
+
+/* ---------- abas e ajustes salvos ---------- */
+function showTab(id) { $$('nav button').forEach(b => b.classList.toggle('act', b.dataset.tab === id)); $$('section').forEach(s => s.classList.toggle('act', s.id === 'tab-' + id)); if (id === 'sess') listSessions(); if (id === 'rest') listSnaps(); }
+$$('nav button').forEach(b => b.onclick = () => showTab(b.dataset.tab));
+const CFG = ['cfgPeriod', 'cfgProto', 'cfgSign', 'cfgWake', 'cfgSimCap', 'cfgSimProto', 'cfgLogRaw'];
+CFG.forEach(id => { const el = $('#' + id), v = localStorage.getItem('daly.' + id); if (v != null) { if (el.type === 'checkbox') el.checked = v === '1'; else el.value = v; } el.onchange = () => localStorage.setItem('daly.' + id, el.type === 'checkbox' ? (el.checked ? '1' : '0') : el.value); });
+$('#btnCopyLog').onclick = async () => { try { await navigator.clipboard.writeText(LOG.join('\n')); alert('Registro copiado.'); } catch (e) { alert('Não consegui copiar.'); } };
+$('#btnClearLog').onclick = () => { LOG.length = 0; $('#log').textContent = ''; };
+window.addEventListener('beforeunload', e => { if (S.rec) { e.preventDefault(); e.returnValue = ''; } });
+
+/* ---------- início: recupera gravação interrompida ---------- */
+(async () => {
+  envCheck(false);
+  try { await openDB(); } catch (e) { $('#envWarn').innerHTML += `<div class="errbox">Armazenamento local indisponível: ${e.message}. A gravação não vai funcionar.</div>`; }
+  if (DB) {
+    // Corrige sessões que ficaram abertas (página fechada durante a gravação)
+    const ss = await allP('sessions');
+    for (const s of ss) if (!s.closed) { const rows = await sessionRows(s.id); if (rows.length) { s.n = rows.length; s.t1 = rows[rows.length - 1].ts; s.Ah = rows[rows.length - 1].Ah; s.Wh = rows[rows.length - 1].Wh; } s.closed = true; await putP('sessions', s); }
+    listSessions(); listSnaps();
+  }
+  log('Página pronta. Web Bluetooth: ' + (navigator.bluetooth ? 'sim' : 'não') + ' · contexto seguro: ' + window.isSecureContext + ' · iframe: ' + (window.top !== window.self));
+})();
+</script>
+</body>
+</html>

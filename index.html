@@ -92,6 +92,22 @@ canvas{display:block;width:100%;background:var(--s1);border-radius:10px;touch-ac
 #log{font:11px/1.35 ui-monospace,Menlo,Consolas,monospace;white-space:pre-wrap;word-break:break-all;max-height:260px;overflow:auto;background:#0c0c0c;border-radius:8px;padding:6px;color:#bdbdbd}
 .list .it{display:flex;justify-content:space-between;gap:8px;align-items:center;padding:8px 0;border-bottom:1px solid var(--line);flex-wrap:wrap}
 label{font-size:14px}
+/* monitor de solda */
+#monCells{display:grid;grid-template-columns:repeat(auto-fill,minmax(64px,1fr));gap:6px}
+#monCells .cell{transition:background .4s}
+#monCells .cell.ev-y{background:#4a3606;border-color:var(--yellow)}
+#monCells .cell.ev-b{background:#13304f;border-color:var(--blue)}
+#monCells .cell.ev-r{background:#5a1f1f;border-color:var(--red);animation:pulse .8s infinite}
+#monAlarm{display:none;position:fixed;inset:0;z-index:50;background:#7a0f0fee;color:#fff;padding:24px;flex-direction:column;justify-content:center;align-items:center;text-align:center;gap:16px}
+#monAlarm.on{display:flex}
+#monAlarm b{font-size:28px}
+#monAlarm p{font-size:18px;max-width:520px}
+#monAlarm button{font-size:18px;padding:14px 22px;background:#fff;color:#7a0f0f;border:none}
+.evlist{max-height:45vh;overflow:auto}
+.ev{padding:7px 2px;border-bottom:1px solid var(--line);font-size:14px}
+.ev .tm{color:var(--t3);font-size:12px;margin-right:6px;font-variant-numeric:tabular-nums}
+.ev.r{color:#ffb3b3}.ev.y{color:#ffd98a}.ev.b{color:#a9d0ff}
+.big{font-size:20px;font-weight:650;font-variant-numeric:tabular-nums}
 .formgrid{display:grid;grid-template-columns:1fr auto;gap:8px 10px;align-items:center}
 p{margin:6px 0}
 ol,ul{padding-left:20px;margin:6px 0}
@@ -100,7 +116,7 @@ li{margin:3px 0}
 </head>
 <body>
 <header>
-  <h1>🔋 Registrador BMS Daly <span class="tiny" id="ver">v1.2</span></h1>
+  <h1>🔋 Registrador BMS Daly <span class="tiny" id="ver">v1.3</span></h1>
   <div class="row">
     <button class="primary" id="btnConnect">Conectar BMS</button>
     <button id="btnSim">Simular</button>
@@ -115,6 +131,7 @@ li{margin:3px 0}
   </div>
   <nav>
     <button data-tab="live" class="act">Ao vivo</button>
+    <button data-tab="mon">Solda</button>
     <button data-tab="sess">Gravações</button>
     <button data-tab="rest">Repouso</button>
     <button data-tab="ana">Análise</button>
@@ -150,6 +167,55 @@ li{margin:3px 0}
     <div class="chartbox"><canvas id="cvLiveI" height="110"></canvas><div class="tip"></div></div>
   </div>
 </section>
+
+<!-- ========================= MONITOR DE SOLDA ========================= -->
+<section id="tab-mon">
+  <p class="muted">Use com a bateria <b>parada</b> (sem carga e sem carregador) enquanto você refaz as soldas. A tela guarda a tensão de cada grupo como referência e avisa quando algum grupo muda de repente.</p>
+  <div class="row">
+    <button class="primary" id="btnMon" disabled>Iniciar monitor</button>
+    <button id="btnMonRef" disabled>Nova referência</button>
+    <label><input type="checkbox" id="cfgMonSound" checked> som e vibração</label>
+  </div>
+  <div class="card formgrid" style="margin-top:8px">
+    <label for="cfgMonWarn">Aviso de mudança no grupo (mV)</label><input type="number" id="cfgMonWarn" min="2" max="100" step="1" value="5" style="width:80px">
+    <label for="cfgMonShort">Alarme de queda forte / curto (mV)</label><input type="number" id="cfgMonShort" min="20" max="1000" step="10" value="80" style="width:80px">
+    <label for="cfgMonI">Alarme de corrente com a bateria parada (A)</label><input type="number" id="cfgMonI" min="0.5" max="50" step="0.5" value="2" style="width:80px">
+  </div>
+  <div class="tiles" style="margin-top:8px">
+    <div class="tile"><div class="k">Última leitura dos grupos</div><div class="big" id="monAge">—</div><div class="sub" id="monRate">o BMS atualiza os grupos a cada ~5–8 s</div></div>
+    <div class="tile"><div class="k">Corrente agora</div><div class="big" id="monI">—</div><div class="sub">atualiza a cada 1 s</div></div>
+    <div class="tile"><div class="k">Diferença entre grupos</div><div class="big" id="monDV">—</div><div class="sub" id="monDVref"></div></div>
+  </div>
+  <div class="card">
+    <div class="row" style="justify-content:space-between"><b>Grupos: tensão e mudança desde a referência</b>
+      <span class="legend"><span><span class="sw" style="background:var(--yellow)"></span>mudou</span><span><span class="sw" style="background:var(--blue)"></span>fio de balanceamento</span><span><span class="sw" style="background:var(--red)"></span>queda forte</span></span></div>
+    <div class="tiny" style="margin:2px 0 6px">Número de baixo: diferença para a referência, em mV. O grupo fica colorido por 60 s depois de um aviso.</div>
+    <div id="monCells"><div class="muted">Conecte ao BMS e toque em “Iniciar monitor”.</div></div>
+  </div>
+  <div class="card" id="monSimBox" style="display:none">
+    <b>Testes da simulação</b>
+    <div class="row" style="margin-top:6px"><select id="monSimG"></select>
+      <button class="small" data-sim="add">Ligar célula mais carregada</button>
+      <button class="small" data-sim="low">Ligar célula mais descarregada</button>
+      <button class="small" data-sim="wire">Fio de balanceamento solto</button>
+      <button class="small" data-sim="short">Curto</button></div>
+  </div>
+  <div class="card">
+    <div class="row" style="justify-content:space-between"><b>Avisos</b><span class="row"><button class="small" id="btnMonCopy">Copiar</button><button class="small" id="btnMonClear">Limpar</button></span></div>
+    <div class="evlist" id="monLog"><div class="muted">Nenhum aviso ainda.</div></div>
+  </div>
+  <div class="card tiny">
+    <b>Como ler os avisos</b>
+    <ul>
+      <li><b>Subiu</b>: entrou no grupo uma célula com tensão maior, ou um contato que estava ruim voltou a conduzir. Com a bateria parada, um grupo só sobe se receber energia de algum lugar.</li>
+      <li><b>Desceu</b>: entrou no grupo uma célula mais descarregada, ou há uma fuga de corrente nesse grupo. Uma queda de poucos mV que volta sozinha pode ser só o calor da solda.</li>
+      <li><b>Fio de balanceamento</b>: um grupo desce e o vizinho sobe o mesmo tanto. A energia não mudou, só a medição. Confira o fio de balanceamento entre os dois.</li>
+      <li><b>Retirar uma célula</b> quase não muda a tensão em repouso se ela estava na mesma tensão do grupo. Isso aparece depois, na descarga, como resistência maior.</li>
+      <li><b>Atraso</b>: este BMS só manda as tensões dos grupos a cada ~5–8 s. Um curto só aparece na próxima leitura. A corrente vem a cada 1 s e dispara o alarme antes, mas apenas se o curto passar pelo BMS (entre os terminais da bateria). Um curto dentro do pacote, entre grupos, não passa pelo BMS: a tela não substitui o cuidado com a ponta da solda.</li>
+    </ul>
+  </div>
+</section>
+<div id="monAlarm"><b>⚠ ALERTA</b><p id="monAlarmTxt"></p><button id="btnMonAck">Entendi</button></div>
 
 <!-- ========================= GRAVAÇÕES ========================= -->
 <section id="tab-sess">
@@ -402,7 +468,8 @@ class SimLink extends Link {
     this.g = Array.from({length: this.n}, (_, i) => ({
       cap: capAh * (1 + 0.03 * rnd(i + 1)) * (i === 6 ? 0.85 : 1),
       R: 0.0045 * (1 + 0.15 * rnd(i + 7)) * (i === 14 ? 1.8 : 1),
-      q: 0, vp: 0, soc0: i === 3 ? 98 : 100}));
+      q: 0, vp: 0, soc0: i === 3 ? 98 : 100, off: 0}));
+    this.cellT = 0; this.cellCache = null;   // como o Daly real: grupos atualizam a cada ~6 s
     this.I = 0; this.phase = {kind: 'stop', until: 0}; this.cut = false; this.temp = 26;
     this.timer = setInterval(() => this.step(), 100);
   }
@@ -417,16 +484,24 @@ class SimLink extends Link {
         : r < 0.90 ? {kind: 'cruzeiro', I: 10 + Math.random() * 14, until: now + 8000 + Math.random() * 15000}
         : {kind: 'freio', I: -4, until: now + 1500};
     }
-    const target = this.cut ? 0 : this.phase.I + (Math.random() - 0.5) * 2;
+    const target = (this.cut || M.on) ? 0 : this.phase.I + (Math.random() - 0.5) * 2;  // com o monitor ligado, a bateria fica parada
     this.I += (target - this.I) * Math.min(1, dt * 4);
     for (const g of this.g) { g.q += this.I * dt / 3600; g.vp += ((this.I * g.R * 0.6) - g.vp) * Math.min(1, dt / 20); }
     this.temp += (this.I * this.I * 0.00002 - (this.temp - 26) * 0.002) * dt;
     if (this.cells().some(v => v < 2.90)) this.cut = true;
   }
-  cells() { return this.g.map(g => ocv(g.soc0 - 100 * g.q / g.cap) - this.I * g.R - g.vp + (Math.random() - 0.5) * 0.002); }
+  cells() { return this.g.map(g => ocv(g.soc0 - 100 * g.q / g.cap) - this.I * g.R - g.vp + g.off + (Math.random() - 0.5) * 0.002); }
+  bmsCells() { const now = performance.now(); if (!this.cellCache || now - this.cellT > 6000) { this.cellCache = this.cells(); this.cellT = now; } return this.cellCache; }
+  inject(kind, i) {
+    const g = this.g;
+    if (kind === 'add') g[i].off += 0.018;
+    if (kind === 'low') g[i].off -= 0.012;
+    if (kind === 'wire' && g[i + 1]) { g[i].off -= 0.045; g[i + 1].off += 0.045; setTimeout(() => { g[i].off += 0.045; g[i + 1].off -= 0.045; }, 15000); }
+    if (kind === 'short') { g[i].off -= 0.6; this.I = -0; setTimeout(() => { g[i].off += 0.55; }, 9000); }
+  }
   reply(bytes) { for (let i = 0; i < bytes.length; i += 20) { const c = bytes.slice(i, i + 20); setTimeout(() => this.feed(c), 30 + i); } }
   async write(b) {
-    const cells = this.cells(), V = cells.reduce((a, x) => a + x, 0), Ienc = Math.round(30000 - this.I * 10); // padrão Daly: positivo = carga
+    const cells = this.bmsCells(), V = cells.reduce((a, x) => a + x, 0), Ienc = Math.round(30000 - this.I * 10); // padrão Daly: positivo = carga
     const soc = Math.max(0, mean(this.g.map(g => g.soc0 - 100 * g.q / g.cap)));
     const capRem = Math.max(0, Math.min(...this.g.map(g => g.cap * (g.soc0 / 100) - g.q)));
     if (b[0] === 0xD2 && this.proto === 'd2') {
@@ -554,7 +629,8 @@ async function startLink(link, label) {
   S.proto = p;
   $('#sProto').textContent = label + ' · ' + PROTO[p].name;
   setConn('ok', 'Conectado');
-  $('#btnDisc').disabled = false; $('#btnRec').disabled = false; $('#btnSnap').disabled = false;
+  $('#btnDisc').disabled = false; $('#btnRec').disabled = false; $('#btnSnap').disabled = false; $('#btnMon').disabled = false;
+  $('#monSimBox').style.display = link instanceof SimLink ? '' : 'none';
   $('#btnConnect').disabled = true; $('#btnSim').disabled = true;
   if ($('#cfgWake').checked) requestWake();
   pollLoop();
@@ -564,7 +640,8 @@ function stopLink() {
   if (S.rec) stopRec();
   if (S.link) S.link.close();
   S.link = null; S.proto = null;
-  $('#btnDisc').disabled = true; $('#btnRec').disabled = true; $('#btnSnap').disabled = true;
+  $('#btnDisc').disabled = true; $('#btnRec').disabled = true; $('#btnSnap').disabled = true; $('#btnMon').disabled = true;
+  if (M.on) $('#btnMon').click();
   $('#btnConnect').disabled = false; $('#btnSim').disabled = false;
   $('#sProto').textContent = '';
   setConn('', 'Desconectado');
@@ -612,6 +689,7 @@ function onSample(s) {
   S.hist.push({t: s.t, dV: s.dV, I: s.I}); const cut = Date.now() - 600000; while (S.hist.length && S.hist[0].t < cut) S.hist.shift();
   renderLive(s, avg, vmin, vmax);
   if (S.rec) recordSample(s);
+  monProcess(s);
 }
 
 function renderLive(s, avg, vmin, vmax) {
@@ -658,6 +736,118 @@ function renderLive(s, avg, vmin, vmax) {
     $('#kRecSub').textContent = `${S.rec.n} amostras · ${fmt(S.rec.Ah, 2)} Ah · ${fmt(S.rec.Wh, 0)} Wh`;
   }
 }
+
+/* =====================================================================
+   MONITOR DE SOLDA
+   Com a bateria parada, compara cada leitura NOVA dos grupos com a anterior.
+   d_i = V_i(agora) − V_i(antes) em mV. Tira a mediana de d (deriva comum: temperatura, balanceador)
+   e analisa o que sobra (rel_i):
+    - rel_i ≤ −limiar de curto, ou V_i < 2,50 V          → ALARME forte (possível curto / queda forte)
+    - rel_i ≈ −rel_(i+1) e |rel| ≥ aviso, soma ≈ 0        → fio de balanceamento (só a medição mudou)
+    - |rel_i| ≥ aviso                                     → aviso: célula ligada/retirada ou contato mudou
+   Corrente (vem a cada 1 s) acima do limite com a bateria parada → ALARME forte.
+   ===================================================================== */
+const M = {on: false, ref: null, prev: null, lastFresh: 0, gaps: [], events: [], flash: {}, lastIAlarm: 0, audio: null};
+const nowStr = t => new Date(t).toLocaleTimeString('pt-BR');
+$('#btnMon').onclick = () => {
+  M.on = !M.on;
+  $('#btnMon').textContent = M.on ? 'Parar monitor' : 'Iniciar monitor';
+  $('#btnMon').classList.toggle('rec', M.on); $('#btnMon').classList.toggle('on', M.on); $('#btnMon').classList.toggle('primary', !M.on);
+  $('#btnMonRef').disabled = !M.on;
+  if (M.on) {
+    try { M.audio = M.audio || new (window.AudioContext || window.webkitAudioContext)(); M.audio.resume(); } catch (e) {}
+    M.ref = null; M.prev = null; M.gaps = []; monEvent('i', 'Monitor iniciado. A próxima leitura vira a referência.');
+    if ($('#cfgWake').checked) requestWake();
+  } else monEvent('i', 'Monitor parado.');
+};
+$('#btnMonRef').onclick = () => { M.ref = null; monEvent('i', 'Nova referência pedida: vale a próxima leitura dos grupos.'); };
+$('#btnMonAck').onclick = () => $('#monAlarm').classList.remove('on');
+$('#btnMonClear').onclick = () => { M.events = []; renderMonLog(); };
+$('#btnMonCopy').onclick = async () => { try { await navigator.clipboard.writeText(M.events.map(e => nowStr(e.t) + ' ' + e.msg).join('\n')); $('#btnMonCopy').textContent = 'Copiado'; setTimeout(() => $('#btnMonCopy').textContent = 'Copiar', 1500); } catch (e) {} };
+$$('#monSimBox [data-sim]').forEach(b => b.onclick = () => { if (S.link instanceof SimLink) S.link.inject(b.dataset.sim, Number($('#monSimG').value)); });
+
+function monEvent(level, msg, groups = []) {
+  const t = Date.now();
+  M.events.unshift({t, level, msg});
+  if (M.events.length > 300) M.events.pop();
+  groups.forEach(i => M.flash[i] = {level, until: t + 60000});
+  renderMonLog();
+}
+function renderMonLog() {
+  $('#monLog').innerHTML = M.events.length ? M.events.map(e => `<div class="ev ${e.level === 'i' ? '' : e.level}"><span class="tm">${nowStr(e.t)}</span>${e.msg}</div>`).join('') : '<div class="muted">Nenhum aviso ainda.</div>';
+}
+function beep(strong) {
+  if (!$('#cfgMonSound').checked) return;
+  try { navigator.vibrate && navigator.vibrate(strong ? [400, 150, 400, 150, 400] : [120]); } catch (e) {}
+  try {
+    const a = M.audio; if (!a) return;
+    const n = strong ? 3 : 1;
+    for (let k = 0; k < n; k++) { const o = a.createOscillator(), g = a.createGain(); o.frequency.value = strong ? 1200 : 700; g.gain.value = 0.25; o.connect(g); g.connect(a.destination); const t0 = a.currentTime + k * 0.35; o.start(t0); o.stop(t0 + (strong ? 0.25 : 0.12)); }
+  } catch (e) {}
+}
+function monAlarm(msg, groups) {
+  monEvent('r', '⚠ ' + msg, groups);
+  $('#monAlarmTxt').textContent = msg; $('#monAlarm').classList.add('on'); beep(true);
+}
+function monProcess(s) {
+  const c = s.cells;
+  if (!M.on || !c.length) return renderMon(s);
+  const warn = Number($('#cfgMonWarn').value) || 5, shortThr = Number($('#cfgMonShort').value) || 80, Ilim = Number($('#cfgMonI').value) || 2;
+  // corrente: chega a cada 1 s, é o sinal mais rápido
+  if (Math.abs(s.I) > Ilim && s.t - M.lastIAlarm > 10000) { M.lastIAlarm = s.t; monAlarm(`Corrente de ${fmt(Math.abs(s.I), 1)} A com a bateria parada. Se nada está ligado nela, pode ser curto entre os terminais.`, []); }
+  const fresh = !M.prev || c.some((v, i) => v !== M.prev[i]);
+  if (!fresh) return renderMon(s);
+  if (M.lastFresh) { M.gaps.push((s.t - M.lastFresh) / 1000); if (M.gaps.length > 20) M.gaps.shift(); }
+  M.lastFresh = s.t;
+  if (!M.ref) { M.ref = c.slice(); M.prev = c.slice(); monEvent('i', `Referência salva: ${fmt(Math.min(...c), 3)} a ${fmt(Math.max(...c), 3)} V.`); return renderMon(s); }
+  const d = c.map((v, i) => (v - M.prev[i]) * 1000), md = median(d), rel = d.map(x => x - md);
+  const used = new Set(), n = c.length;
+  for (let i = 0; i < n; i++) {
+    if (c[i] < 2.5) { monAlarm(`G${i + 1} está em ${fmt(c[i], 3)} V (abaixo de 2,50 V). Possível curto ou grupo desligado.`, [i]); used.add(i); continue; }
+    if (rel[i] <= -shortThr) {
+      // fio de balanceamento: o vizinho sobe o mesmo tanto
+      const j = [i + 1, i - 1].find(j => j >= 0 && j < n && rel[j] >= warn && Math.abs(rel[i] + rel[j]) < 0.3 * Math.abs(rel[i]));
+      if (j == null) { monAlarm(`Queda forte em G${i + 1}: ${fmt(rel[i], 0)} mV entre duas leituras (agora ${fmt(c[i], 3)} V). Possível curto. Pare e confira.`, [i]); used.add(i); }
+    }
+  }
+  for (let i = 0; i < n - 1; i++) {
+    if (used.has(i) || used.has(i + 1)) continue;
+    const a = rel[i], b = rel[i + 1];
+    if (Math.abs(a) >= warn && Math.abs(b) >= warn && Math.sign(a) !== Math.sign(b) && Math.abs(a + b) < 0.3 * Math.max(Math.abs(a), Math.abs(b))) {
+      monEvent('b', `G${i + 1} ${a > 0 ? '+' : ''}${fmt(a, 0)} mV e G${i + 2} ${b > 0 ? '+' : ''}${fmt(b, 0)} mV: a soma quase não mudou. Provável mau contato no fio de balanceamento entre G${i + 1} e G${i + 2} (mudou a medição, não a energia).`, [i, i + 1]);
+      used.add(i); used.add(i + 1); beep(false);
+    }
+  }
+  for (let i = 0; i < n; i++) {
+    if (used.has(i) || Math.abs(rel[i]) < warn) continue;
+    const r = rel[i], tot = (c[i] - M.ref[i]) * 1000;
+    const txt = r > 0
+      ? `G${i + 1} subiu ${fmt(r, 0)} mV (agora ${fmt(c[i], 3)} V, ${tot >= 0 ? '+' : ''}${fmt(tot, 0)} mV desde a referência). Provável célula com tensão maior ligada ao grupo, ou contato que voltou a conduzir.`
+      : `G${i + 1} desceu ${fmt(-r, 0)} mV (agora ${fmt(c[i], 3)} V, ${tot >= 0 ? '+' : ''}${fmt(tot, 0)} mV desde a referência). Provável célula mais descarregada ligada ao grupo, ou fuga de corrente. Se voltar sozinho, era o calor da solda.`;
+    monEvent('y', txt, [i]); beep(false);
+  }
+  M.prev = c.slice();
+  renderMon(s);
+}
+function renderMon(s) {
+  if (!$('#tab-mon').classList.contains('act') && !M.on) return;
+  const c = s.cells, box = $('#monCells'), now = Date.now();
+  $('#monI').textContent = fmt(s.I, 1) + ' A';
+  $('#monDV').textContent = fmt(s.dV, 0) + ' mV';
+  if (M.gaps.length) $('#monRate').textContent = `o BMS atualizou os grupos a cada ~${fmt(median(M.gaps), 0)} s`;
+  if (M.ref) { const r = M.ref, dr = (Math.max(...r) - Math.min(...r)) * 1000; $('#monDVref').textContent = `na referência: ${fmt(dr, 0)} mV`; }
+  if (box.children.length !== c.length || !box.firstElementChild.classList.contains('cell')) {
+    box.innerHTML = c.map((_, i) => `<div class="cell"><div class="n">G${i + 1}</div><div class="cv"></div><div class="dv"></div></div>`).join('');
+    $('#monSimG').innerHTML = c.map((_, i) => `<option value="${i}">G${i + 1}</option>`).join('');
+  }
+  c.forEach((v, i) => {
+    const el = box.children[i], dref = M.ref ? (v - M.ref[i]) * 1000 : NaN, f = M.flash[i];
+    el.querySelector('.cv').textContent = v.toFixed(3).replace('.', ',');
+    el.querySelector('.dv').textContent = isFinite(dref) ? (dref >= 0 ? '+' : '') + dref.toFixed(0) + ' mV' : '—';
+    el.className = 'cell' + (f && f.until > now ? ' ev-' + f.level : '');
+  });
+}
+setInterval(() => { if (M.lastFresh) $('#monAge').textContent = 'há ' + Math.round((Date.now() - M.lastFresh) / 1000) + ' s'; }, 1000);
 
 /* =====================================================================
    ARMAZENAMENTO (IndexedDB)
@@ -1070,7 +1260,7 @@ function envCheck(force) {
 /* ---------- abas e ajustes salvos ---------- */
 function showTab(id) { $$('nav button').forEach(b => b.classList.toggle('act', b.dataset.tab === id)); $$('section').forEach(s => s.classList.toggle('act', s.id === 'tab-' + id)); if (id === 'sess') listSessions(); if (id === 'rest') listSnaps(); }
 $$('nav button').forEach(b => b.onclick = () => showTab(b.dataset.tab));
-const CFG = ['cfgPeriod', 'cfgProto', 'cfgSign', 'cfgWake', 'cfgSimCap', 'cfgSimProto', 'cfgLogRaw'];
+const CFG = ['cfgMonWarn', 'cfgMonShort', 'cfgMonI', 'cfgMonSound', 'cfgPeriod', 'cfgProto', 'cfgSign', 'cfgWake', 'cfgSimCap', 'cfgSimProto', 'cfgLogRaw'];
 CFG.forEach(id => { const el = $('#' + id), v = localStorage.getItem('daly.' + id); if (v != null) { if (el.type === 'checkbox') el.checked = v === '1'; else el.value = v; } el.onchange = () => localStorage.setItem('daly.' + id, el.type === 'checkbox' ? (el.checked ? '1' : '0') : el.value); });
 $('#btnCopyLog').onclick = async () => { try { await navigator.clipboard.writeText(LOG.join('\n')); alert('Registro copiado.'); } catch (e) { alert('Não consegui copiar.'); } };
 $('#btnClearLog').onclick = () => { LOG.length = 0; $('#log').textContent = ''; };
